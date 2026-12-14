@@ -2803,11 +2803,7 @@ impl XlsxPatcher {
         // handles the global no-op case; this block handles the
         // partial case where some other RFC also queued ops).
         if !self.queued_axis_shifts.is_empty() || !self.queued_range_moves.is_empty() {
-            patcher_structural::apply_structural_ops_phase(
-                self,
-                &mut save.file_patches,
-                &mut zip,
-            )?;
+            patcher_structural::apply_structural_ops_phase(self, &mut save.file_patches, &mut zip)?;
         }
 
         // --- Phase 2.5j: Range moves (RFC-034) ---

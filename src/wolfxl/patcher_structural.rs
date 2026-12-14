@@ -123,9 +123,7 @@ fn apply_one_axis_shift(
         .collect();
 
     let mut inputs = wolfxl_structural::SheetXmlInputs::empty();
-    inputs
-        .sheets
-        .insert(op.sheet.clone(), sheet_xml.as_slice());
+    inputs.sheets.insert(op.sheet.clone(), sheet_xml.as_slice());
     inputs
         .sheet_paths
         .insert(op.sheet.clone(), sheet_path.clone());
