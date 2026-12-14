@@ -319,34 +319,51 @@ def flush_pending_conditional_formats_to_patcher(wb: Any) -> None:
         pending.clear()
 
 
-def flush_pending_axis_shifts_to_patcher(wb: Any) -> None:
-    """Drain pending row/column structural shifts into the Rust patcher."""
+def flush_pending_structural_ops_to_patcher(wb: Any) -> None:
+    """Drain pending axis shifts and range moves in user-call order."""
     patcher = wb._rust_patcher  # noqa: SLF001
-    if patcher is None or not wb._pending_axis_shifts:  # noqa: SLF001
-        return
-    for sheet_title, axis, idx, n in wb._pending_axis_shifts:  # noqa: SLF001
-        patcher.queue_axis_shift(sheet_title, axis, idx, n)
-    wb._pending_axis_shifts.clear()  # noqa: SLF001
-    # In-memory cells keep their pre-shift addresses from now on.
-    wb._cells_relocated_on_save = True  # noqa: SLF001
-
-
-def flush_pending_range_moves_to_patcher(wb: Any) -> None:
-    """Drain pending range moves into the Rust patcher."""
-    patcher = wb._rust_patcher  # noqa: SLF001
-    if patcher is None or not wb._pending_range_moves:  # noqa: SLF001
-        return
-    for (
-        sheet_title,
-        src_min_col,
-        src_min_row,
-        src_max_col,
-        src_max_row,
-        d_row,
-        d_col,
-        translate,
-    ) in wb._pending_range_moves:  # noqa: SLF001
-        patcher.queue_range_move(
+    shifts = wb._pending_axis_shifts  # noqa: SLF001
+    moves = wb._pending_range_moves  # noqa: SLF001
+    order = getattr(wb, "_pending_structural_order", None)
+    if patcher is not None and (shifts or moves):
+        queued = False
+        seen_axis: set[int] = set()
+        seen_move: set[int] = set()
+        if order:
+            for kind, index in order:
+                if kind == "axis" and 0 <= index < len(shifts) and index not in seen_axis:
+                    sheet_title, axis, idx, n = shifts[index]
+                    patcher.queue_axis_shift(sheet_title, axis, idx, n)
+                    seen_axis.add(index)
+                    queued = True
+                elif kind == "move" and 0 <= index < len(moves) and index not in seen_move:
+                    (
+                        sheet_title,
+                        src_min_col,
+                        src_min_row,
+                        src_max_col,
+                        src_max_row,
+                        d_row,
+                        d_col,
+                        translate,
+                    ) = moves[index]
+                    patcher.queue_range_move(
+                        sheet_title,
+                        src_min_col,
+                        src_min_row,
+                        src_max_col,
+                        src_max_row,
+                        d_row,
+                        d_col,
+                        translate,
+                    )
+                    seen_move.add(index)
+                    queued = True
+        for index, (sheet_title, axis, idx, n) in enumerate(shifts):
+            if index not in seen_axis:
+                patcher.queue_axis_shift(sheet_title, axis, idx, n)
+                queued = True
+        for index, (
             sheet_title,
             src_min_col,
             src_min_row,
@@ -355,9 +372,35 @@ def flush_pending_range_moves_to_patcher(wb: Any) -> None:
             d_row,
             d_col,
             translate,
-        )
-    wb._pending_range_moves.clear()  # noqa: SLF001
-    wb._cells_relocated_on_save = True  # noqa: SLF001
+        ) in enumerate(moves):
+            if index not in seen_move:
+                patcher.queue_range_move(
+                    sheet_title,
+                    src_min_col,
+                    src_min_row,
+                    src_max_col,
+                    src_max_row,
+                    d_row,
+                    d_col,
+                    translate,
+                )
+                queued = True
+        if queued:
+            wb._cells_relocated_on_save = True  # noqa: SLF001
+    shifts.clear()
+    moves.clear()
+    if order is not None:
+        order.clear()
+
+
+def flush_pending_axis_shifts_to_patcher(wb: Any) -> None:
+    """Drain queued structural ops into the Rust patcher."""
+    flush_pending_structural_ops_to_patcher(wb)
+
+
+def flush_pending_range_moves_to_patcher(wb: Any) -> None:
+    """Drain queued structural ops into the Rust patcher."""
+    flush_pending_structural_ops_to_patcher(wb)
 
 
 def flush_pending_sheet_copies_to_patcher(wb: Any) -> None:

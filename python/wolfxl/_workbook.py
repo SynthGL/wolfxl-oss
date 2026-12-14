@@ -1361,36 +1361,17 @@ class Workbook:
         """
         _workbook_patcher_flush.flush_pending_conditional_formats_to_patcher(self)
 
+    def _flush_pending_structural_ops_to_patcher(self) -> None:
+        """Drain queued axis shifts and range moves in call order."""
+        _workbook_patcher_flush.flush_pending_structural_ops_to_patcher(self)
+
     def _flush_pending_axis_shifts_to_patcher(self) -> None:
-        """Drain queued row and column shifts into the patcher.
-
-        Each tuple ``(sheet_title, axis, idx, n)`` is forwarded to
-        ``_rust_patcher.queue_axis_shift(sheet, axis, idx, n)``. The patcher
-        drains the queue in append order during ``save()``.
-
-        Empty queue is the no-op identity path — patcher is not
-        called, no FFI hop, no file mutation.
-
-        Cleared after queueing so a subsequent ``save()`` on the same
-        workbook doesn't double-emit.
-        """
-        _workbook_patcher_flush.flush_pending_axis_shifts_to_patcher(self)
+        """Drain queued structural ops into the patcher."""
+        _workbook_patcher_flush.flush_pending_structural_ops_to_patcher(self)
 
     def _flush_pending_range_moves_to_patcher(self) -> None:
-        """Drain queued range moves into the patcher.
-
-        Each tuple ``(sheet_title, src_min_col, src_min_row,
-        src_max_col, src_max_row, d_row, d_col, translate)`` is
-        forwarded to ``_rust_patcher.queue_range_move(...)``. The patcher
-        drains the queue in append order during ``save()``.
-
-        Empty queue is the no-op identity path — patcher is not
-        called, no FFI hop, no file mutation.
-
-        Cleared after queueing so a subsequent ``save()`` on the same
-        workbook doesn't double-emit.
-        """
-        _workbook_patcher_flush.flush_pending_range_moves_to_patcher(self)
+        """Drain queued structural ops into the patcher."""
+        _workbook_patcher_flush.flush_pending_structural_ops_to_patcher(self)
 
     def _flush_pending_sheet_copies_to_patcher(self) -> None:
         """Drain queued sheet copies into the patcher.

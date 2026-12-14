@@ -580,6 +580,14 @@ class Worksheet:
         wb._sheet_names[idx] = value  # noqa: SLF001
         wb._sheets[value] = wb._sheets.pop(old)  # noqa: SLF001
         self._title = value
+        for attr in ("_pending_axis_shifts", "_pending_range_moves"):
+            pending = getattr(wb, attr, None)
+            if pending:
+                setattr(
+                    wb,
+                    attr,
+                    [(value, *entry[1:]) if entry[0] == old else entry for entry in pending],
+                )
         # The source reader knows this sheet only by its old title.
         getattr(wb, "_source_worksheets", {}).pop(id(self), None)
         self._defined_names_cache = None

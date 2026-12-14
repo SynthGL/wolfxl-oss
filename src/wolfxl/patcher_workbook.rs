@@ -1908,6 +1908,8 @@ fn reset_after_in_place_save(patcher: &mut XlsxPatcher) {
     patcher.file_deletes.clear();
     patcher.rels_patches.clear();
     patcher.queued_content_type_ops.clear();
+    patcher.queued_axis_shifts.clear();
+    patcher.queued_range_moves.clear();
 }
 
 pub(super) fn drain_permissive_seed_file_patches_phase(

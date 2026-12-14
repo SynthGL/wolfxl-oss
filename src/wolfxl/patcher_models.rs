@@ -92,6 +92,8 @@ pub struct AxisShift {
     pub idx: u32,
     /// Signed shift count. Positive means insert; negative means delete.
     pub n: i32,
+    /// Workbook-wide structural op sequence for interleaving axis shifts and range moves.
+    pub seq: u64,
 }
 
 /// One queued range-move op (RFC-034).
@@ -109,4 +111,6 @@ pub struct RangeMove {
     pub d_col: i32,
     /// Whether external formulas pointing into the moved range also re-anchor.
     pub translate: bool,
+    /// Workbook-wide structural op sequence for interleaving axis shifts and range moves.
+    pub seq: u64,
 }

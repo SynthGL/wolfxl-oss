@@ -41,7 +41,8 @@ def insert_rows(ws: Worksheet, idx: int, amount: int = 1) -> None:
     if _is_write_mode(ws):
         _shift_in_memory_cells(ws, axis="row", idx=idx, amount=amount)
         return
-    ws._workbook._pending_axis_shifts.append((ws.title, "row", idx, amount))  # noqa: SLF001
+    _relocate_materialized_cells(ws, axis="row", idx=idx, amount=amount)
+    _record_axis_shift(ws, "row", idx, amount)
 
 
 def delete_rows(ws: Worksheet, idx: int, amount: int = 1) -> None:
@@ -57,7 +58,8 @@ def delete_rows(ws: Worksheet, idx: int, amount: int = 1) -> None:
     if _is_write_mode(ws):
         _shift_in_memory_cells(ws, axis="row", idx=idx, amount=-amount)
         return
-    ws._workbook._pending_axis_shifts.append((ws.title, "row", idx, -amount))  # noqa: SLF001
+    _relocate_materialized_cells(ws, axis="row", idx=idx, amount=-amount)
+    _record_axis_shift(ws, "row", idx, -amount)
 
 
 def insert_cols(ws: Worksheet, idx: int | str, amount: int = 1) -> None:
@@ -72,7 +74,8 @@ def insert_cols(ws: Worksheet, idx: int | str, amount: int = 1) -> None:
     if _is_write_mode(ws):
         _shift_in_memory_cells(ws, axis="col", idx=col_idx, amount=amount)
         return
-    ws._workbook._pending_axis_shifts.append((ws.title, "col", col_idx, amount))  # noqa: SLF001
+    _relocate_materialized_cells(ws, axis="col", idx=col_idx, amount=amount)
+    _record_axis_shift(ws, "col", col_idx, amount)
 
 
 def delete_cols(ws: Worksheet, idx: int | str, amount: int = 1) -> None:
@@ -87,7 +90,8 @@ def delete_cols(ws: Worksheet, idx: int | str, amount: int = 1) -> None:
     if _is_write_mode(ws):
         _shift_in_memory_cells(ws, axis="col", idx=col_idx, amount=-amount)
         return
-    ws._workbook._pending_axis_shifts.append((ws.title, "col", col_idx, -amount))  # noqa: SLF001
+    _relocate_materialized_cells(ws, axis="col", idx=col_idx, amount=-amount)
+    _record_axis_shift(ws, "col", col_idx, -amount)
 
 
 def move_range(
@@ -154,7 +158,19 @@ def move_range(
         if range_obj is not None and hasattr(range_obj, "shift"):
             range_obj.shift(col_shift=int(cols), row_shift=int(rows))
         return
-    ws._workbook._pending_range_moves.append(  # noqa: SLF001
+    _relocate_materialized_range(  # noqa: SLF001
+        ws,
+        int(min_row),
+        int(min_col),
+        int(max_row),
+        int(max_col),
+        int(rows),
+        int(cols),
+        bool(translate),
+    )
+    wb = ws._workbook  # noqa: SLF001
+    moves = wb._pending_range_moves  # noqa: SLF001
+    moves.append(
         (
             ws.title,
             int(min_col),
@@ -166,6 +182,9 @@ def move_range(
             bool(translate),
         )
     )
+    order = getattr(wb, "_pending_structural_order", None)
+    if order is not None:
+        order.append(("move", len(moves) - 1))
     if range_obj is not None and hasattr(range_obj, "shift"):
         range_obj.shift(col_shift=int(cols), row_shift=int(rows))
 
@@ -341,3 +360,274 @@ def _recompute_write_bounds(ws: Worksheet) -> None:
     ws._max_col_idx = max(col for _row, col in ws._cells)  # noqa: SLF001
     ws._current_row = max(row for row, _col in ws._cells)  # noqa: SLF001
     ws._next_append_row = ws._current_row + 1  # noqa: SLF001
+
+
+def _record_axis_shift(ws: Worksheet, axis: str, idx: int, amount: int) -> None:
+    wb = ws._workbook  # noqa: SLF001
+    shifts = wb._pending_axis_shifts  # noqa: SLF001
+    shifts.append((ws.title, axis, idx, amount))
+    order = getattr(wb, "_pending_structural_order", None)
+    if order is not None:
+        order.append(("axis", len(shifts) - 1))
+
+
+def _disable_style_cache(ws: Worksheet) -> None:
+    from wolfxl._cell import _STYLE_PAYLOAD_CACHE_DISABLED
+
+    if getattr(ws, "_style_payload_cache", None) is not None:
+        ws._style_payload_cache = _STYLE_PAYLOAD_CACHE_DISABLED  # noqa: SLF001
+
+
+def _remap_tuple_keys(mapping: Any, transform: Any) -> dict[tuple[int, int], Any]:
+    remapped: dict[tuple[int, int], Any] = {}
+    for key, value in list(mapping.items()):
+        new_key = transform(key[0], key[1])
+        if new_key is not None:
+            remapped[new_key] = value
+    return remapped
+
+
+def _remap_a1_keys(mapping: Any, transform: Any) -> dict[str, Any]:
+    from wolfxl._utils import a1_to_rowcol, rowcol_to_a1
+
+    remapped: dict[str, Any] = {}
+    for coord, value in list(mapping.items()):
+        try:
+            row, col = a1_to_rowcol(coord)
+        except Exception:
+            remapped[coord] = value
+            continue
+        new_key = transform(row, col)
+        if new_key is None:
+            continue
+        new_coord = rowcol_to_a1(*new_key)
+        if value is not None and hasattr(value, "ref"):
+            try:
+                value.ref = new_coord
+            except Exception:
+                pass
+        remapped[new_coord] = value
+    return remapped
+
+
+def _remap_pending_state(ws: Worksheet, transform: Any) -> None:
+    ws._dirty = {  # noqa: SLF001
+        new_key
+        for key in ws._dirty  # noqa: SLF001
+        if (new_key := transform(key[0], key[1])) is not None
+    }
+    ws._dirty_values = _remap_tuple_keys(ws._dirty_values, transform)  # noqa: SLF001
+    ws._format_dirty_cells = {  # noqa: SLF001
+        new_key
+        for key in ws._format_dirty_cells  # noqa: SLF001
+        if (new_key := transform(key[0], key[1])) is not None
+    }
+    if ws._pending_rich_text:  # noqa: SLF001
+        ws._pending_rich_text = _remap_tuple_keys(ws._pending_rich_text, transform)  # noqa: SLF001
+    if ws._pending_array_formulas:  # noqa: SLF001
+        ws._pending_array_formulas = _remap_tuple_keys(  # noqa: SLF001
+            ws._pending_array_formulas, transform
+        )
+    if ws._pending_hyperlinks:  # noqa: SLF001
+        ws._pending_hyperlinks = _remap_a1_keys(ws._pending_hyperlinks, transform)  # noqa: SLF001
+    if ws._pending_comments:  # noqa: SLF001
+        ws._pending_comments = _remap_a1_keys(ws._pending_comments, transform)  # noqa: SLF001
+    if ws._pending_threaded_comments:  # noqa: SLF001
+        ws._pending_threaded_comments = _remap_a1_keys(  # noqa: SLF001
+            ws._pending_threaded_comments, transform
+        )
+
+
+def _shift_transform(axis: str, idx: int, amount: int):
+    deleted_end = idx + abs(amount) - 1
+
+    def transform(row: int, col: int) -> tuple[int, int] | None:
+        coord = row if axis == "row" else col
+        if amount > 0:
+            if coord >= idx:
+                coord += amount
+        elif idx <= coord <= deleted_end:
+            return None
+        elif coord > deleted_end:
+            coord -= -amount
+        return (coord, col) if axis == "row" else (row, coord)
+
+    return transform
+
+
+def _relocate_materialized_cells(ws: Worksheet, *, axis: str, idx: int, amount: int) -> None:
+    _materialize_pending_write_buffers(ws)
+    _disable_style_cache(ws)
+    if amount == 0:
+        return
+    transform = _shift_transform(axis, idx, amount)
+    new_cells: dict[tuple[int, int], Any] = {}
+    for key, cell in list(ws._cells.items()):  # noqa: SLF001
+        new_key = transform(key[0], key[1])
+        if new_key is None:
+            continue
+        cell._row, cell._col = new_key  # noqa: SLF001
+        new_cells[new_key] = cell
+    ws._cells = new_cells  # noqa: SLF001
+    _remap_pending_state(ws, transform)
+
+
+def _relocate_materialized_range(
+    ws: Worksheet,
+    min_row: int,
+    min_col: int,
+    max_row: int,
+    max_col: int,
+    rows: int,
+    cols: int,
+    translate: bool,
+) -> None:
+    _materialize_pending_write_buffers(ws)
+    _disable_style_cache(ws)
+    if rows == 0 and cols == 0:
+        return
+    dst_min_row = min_row + rows
+    dst_max_row = max_row + rows
+    dst_min_col = min_col + cols
+    dst_max_col = max_col + cols
+
+    def in_src(row: int, col: int) -> bool:
+        return min_row <= row <= max_row and min_col <= col <= max_col
+
+    def in_dst(row: int, col: int) -> bool:
+        return dst_min_row <= row <= dst_max_row and dst_min_col <= col <= dst_max_col
+
+    cells = ws._cells  # noqa: SLF001
+    source: dict[tuple[int, int], Any] = {}
+    for key in list(cells):
+        if in_src(key[0], key[1]):
+            source[key] = cells.pop(key)
+    for key in list(cells):
+        if in_dst(key[0], key[1]):
+            del cells[key]
+    for (row, col), cell in source.items():
+        _translate_cell_formula(cell, row, col, rows, cols)
+        cell._row = row + rows  # noqa: SLF001
+        cell._col = col + cols  # noqa: SLF001
+        cells[(row + rows, col + cols)] = cell
+
+    def transform(row: int, col: int) -> tuple[int, int] | None:
+        if in_src(row, col):
+            return (row + rows, col + cols)
+        if in_dst(row, col):
+            return None
+        return (row, col)
+
+    _remap_pending_state(ws, transform)
+
+
+def has_pending_structure(ws: Worksheet) -> bool:
+    wb = getattr(ws, "_workbook", None)
+    if wb is None:
+        return False
+    title = ws._title  # noqa: SLF001
+    for op in getattr(wb, "_pending_axis_shifts", ()):
+        if op[0] == title:
+            return True
+    for op in getattr(wb, "_pending_range_moves", ()):
+        if op[0] == title:
+            return True
+    return False
+
+
+def view_to_source_coord(ws: Worksheet, row: int, col: int) -> tuple[int, int] | None:
+    wb = getattr(ws, "_workbook", None)
+    if wb is None:
+        return (row, col)
+    title = ws._title  # noqa: SLF001
+    for move in reversed(getattr(wb, "_pending_range_moves", ())):
+        if move[0] != title:
+            continue
+        _, min_col, min_row, max_col, max_row, rows, cols, _translate = move
+        dst_min_row = min_row + rows
+        dst_max_row = max_row + rows
+        dst_min_col = min_col + cols
+        dst_max_col = max_col + cols
+        if dst_min_row <= row <= dst_max_row and dst_min_col <= col <= dst_max_col:
+            row -= rows
+            col -= cols
+        elif min_row <= row <= max_row and min_col <= col <= max_col:
+            return None
+    for sheet, axis, idx, n in reversed(getattr(wb, "_pending_axis_shifts", ())):
+        if sheet != title:
+            continue
+        coord = row if axis == "row" else col
+        if n > 0:
+            if idx <= coord < idx + n:
+                return None
+            if coord >= idx + n:
+                coord -= n
+        elif coord >= idx:
+            coord += -n
+        if axis == "row":
+            row = coord
+        else:
+            col = coord
+    return (row, col)
+
+
+def _shift_interval(lo: int, hi: int, idx: int, n: int) -> tuple[int, int] | None:
+    if n > 0:
+        if lo >= idx:
+            lo += n
+        if hi >= idx:
+            hi += n
+        return lo, hi
+    m = -n
+    if hi < idx:
+        return lo, hi
+    if lo >= idx + m:
+        return lo - m, hi - m
+    if hi >= idx + m:
+        new_lo = lo if lo < idx else idx
+        return new_lo, hi - m
+    return None
+
+
+def transform_bounds_to_view(
+    ws: Worksheet, bounds: tuple[int, int, int, int] | None
+) -> tuple[int, int, int, int] | None:
+    wb = getattr(ws, "_workbook", None)
+    if wb is None or bounds is None:
+        return bounds
+    title = ws._title  # noqa: SLF001
+    min_row, min_col, max_row, max_col = bounds
+    for sheet, axis, idx, n in getattr(wb, "_pending_axis_shifts", ()):
+        if sheet != title:
+            continue
+        if axis == "row":
+            shifted = _shift_interval(min_row, max_row, idx, n)
+            if shifted is None:
+                return None
+            min_row, max_row = shifted
+        else:
+            shifted = _shift_interval(min_col, max_col, idx, n)
+            if shifted is None:
+                return None
+            min_col, max_col = shifted
+    for move in getattr(wb, "_pending_range_moves", ()):
+        if move[0] != title:
+            continue
+        _, m_min_col, m_min_row, m_max_col, m_max_row, rows, cols, _translate = move
+        intersects_src = (
+            min_row <= m_max_row
+            and max_row >= m_min_row
+            and min_col <= m_max_col
+            and max_col >= m_min_col
+        )
+        if not intersects_src:
+            continue
+        dst_min_row = m_min_row + rows
+        dst_max_row = m_max_row + rows
+        dst_min_col = m_min_col + cols
+        dst_max_col = m_max_col + cols
+        min_row = min(min_row, dst_min_row)
+        min_col = min(min_col, dst_min_col)
+        max_row = max(max_row, dst_max_row)
+        max_col = max(max_col, dst_max_col)
+    return (min_row, min_col, max_row, max_col)

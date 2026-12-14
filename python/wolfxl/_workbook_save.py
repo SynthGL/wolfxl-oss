@@ -384,6 +384,7 @@ def _read_mode_has_pending_changes(wb: Any) -> bool:
         "_pending_security_update",
         "_pending_axis_shifts",
         "_pending_range_moves",
+        "_pending_structural_order",
         "_pending_sheet_copies",
         "_pending_chart_adds",
         "_pending_source_chart_ops",
@@ -511,11 +512,9 @@ def save_modify_mode(wb: Any, filename: str) -> None:
     wb._flush_pending_data_validations_to_patcher()  # noqa: SLF001
     # Conditional formatting sibling blocks.
     wb._flush_pending_conditional_formats_to_patcher()  # noqa: SLF001
-    # Structural axis shifts. Drained last among core sheet-data phases so they
-    # see earlier per-cell and per-block rewrites.
-    wb._flush_pending_axis_shifts_to_patcher()  # noqa: SLF001
-    # Range moves. Drained after axis shifts so coordinate space is post-shift.
-    wb._flush_pending_range_moves_to_patcher()  # noqa: SLF001
+    # Structural ops (axis shifts and range moves) drain in user-call order so
+    # mixed sequences compose in one coordinate space.
+    wb._flush_pending_structural_ops_to_patcher()  # noqa: SLF001
     # Images.
     wb._flush_pending_images_to_patcher()  # noqa: SLF001
     # Chart additions.

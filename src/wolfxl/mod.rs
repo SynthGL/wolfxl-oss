@@ -269,6 +269,9 @@ pub struct XlsxPatcher {
     /// is applied in source order against the post-shift coordinate
     /// space.
     queued_range_moves: Vec<RangeMove>,
+    /// Monotonic counter shared by axis shifts and range moves so saves apply
+    /// them in user-call order rather than grouping by kind.
+    structural_seq: u64,
     /// Per-workbook sheet-copy queue (RFC-035). Each entry is a
     /// `(src_title, dst_title)` pair in user-call order. Drained by
     /// Phase 2.7 during `do_save`, BEFORE every per-sheet phase so
@@ -552,6 +555,7 @@ impl XlsxPatcher {
             queued_sheet_renames: Vec::new(),
             queued_axis_shifts: Vec::new(),
             queued_range_moves: Vec::new(),
+            structural_seq: 0,
             queued_sheet_copies: Vec::new(),
             queued_sheet_creates: Vec::new(),
             queued_sheet_deletes: Vec::new(),
@@ -1804,11 +1808,14 @@ impl XlsxPatcher {
                 "queue_axis_shift: idx must be >= 1",
             ));
         }
+        let seq = self.structural_seq;
+        self.structural_seq += 1;
         self.queued_axis_shifts.push(AxisShift {
             sheet: sheet.to_string(),
             axis: axis.to_string(),
             idx,
             n,
+            seq,
         });
         Ok(())
     }
@@ -1846,6 +1853,8 @@ impl XlsxPatcher {
                 "queue_range_move: src_min must be <= src_max on both axes",
             ));
         }
+        let seq = self.structural_seq;
+        self.structural_seq += 1;
         self.queued_range_moves.push(RangeMove {
             sheet: sheet.to_string(),
             src_min_col,
@@ -1855,6 +1864,7 @@ impl XlsxPatcher {
             d_row,
             d_col,
             translate,
+            seq,
         });
         Ok(())
     }
@@ -2672,7 +2682,6 @@ impl XlsxPatcher {
 
         patcher_sheet_blocks::apply_worksheet_xml_patch_phase(
             self,
-            &sheet_cell_patches,
             &save.local_blocks,
             &autofilter_hidden_rows,
             &mut save.file_patches,
@@ -2793,8 +2802,12 @@ impl XlsxPatcher {
         // outer `is_empty()` short-circuit at the top of `do_save`
         // handles the global no-op case; this block handles the
         // partial case where some other RFC also queued ops).
-        if !self.queued_axis_shifts.is_empty() {
-            patcher_structural::apply_axis_shifts_phase(self, &mut save.file_patches, &mut zip)?;
+        if !self.queued_axis_shifts.is_empty() || !self.queued_range_moves.is_empty() {
+            patcher_structural::apply_structural_ops_phase(
+                self,
+                &mut save.file_patches,
+                &mut zip,
+            )?;
         }
 
         // --- Phase 2.5j: Range moves (RFC-034) ---
@@ -2806,9 +2819,12 @@ impl XlsxPatcher {
         // `wolfxl_structural::apply_range_move`. Multi-op sequencing
         // mirrors Phase 2.5i: each op runs against the post-previous
         // bytes.
-        if !self.queued_range_moves.is_empty() {
-            patcher_structural::apply_range_moves_phase(self, &mut save.file_patches, &mut zip)?;
-        }
+        patcher_sheet_blocks::apply_cell_patches_phase(
+            self,
+            &sheet_cell_patches,
+            &mut save.file_patches,
+            &mut zip,
+        )?;
 
         // --- Phase 2.8: calcChain.xml rebuild (Sprint Θ Pod-C3) ---
         //

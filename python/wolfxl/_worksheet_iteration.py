@@ -24,7 +24,7 @@ def iter_rows(
     """Iterate worksheet rows with streaming and bulk-read fast paths."""
     workbook = ws._workbook  # noqa: SLF001
     rust_reader = getattr(workbook, "_rust_reader", None)
-    if rust_reader is not None:
+    if rust_reader is not None and not _has_pending_structure_ws(ws):
         from wolfxl._streaming import should_auto_stream, stream_iter_rows, stream_source
 
         if stream_source(workbook) is not None and (
@@ -43,7 +43,10 @@ def iter_rows(
         return iter(())
 
     if values_only and rust_reader is not None:
-        return iter_rows_bulk(ws, min_row, max_row, min_col, max_col)
+        from wolfxl._worksheet_structural import has_pending_structure
+
+        if not has_pending_structure(ws):
+            return iter_rows_bulk(ws, min_row, max_row, min_col, max_col)
 
     if _can_prefill_cell_values(ws):
         return iter_rows_cells_with_bulk_values(
@@ -61,6 +64,12 @@ def iter_rows(
     col_max = max_col or ws._bounds_max_col()  # noqa: SLF001
 
     return _iter_materialized_rows(ws, row_min, row_max, col_min, col_max, values_only)
+
+
+def _has_pending_structure_ws(ws: Worksheet) -> bool:
+    from wolfxl._worksheet_structural import has_pending_structure
+
+    return has_pending_structure(ws)
 
 
 def _is_unbounded_empty(
@@ -165,8 +174,11 @@ def iter_cols(
         return
 
     if values_only and getattr(ws._workbook, "_rust_reader", None) is not None:  # noqa: SLF001
-        yield from iter_cols_bulk(ws, min_col, max_col, min_row, max_row)
-        return
+        from wolfxl._worksheet_structural import has_pending_structure
+
+        if not has_pending_structure(ws):
+            yield from iter_cols_bulk(ws, min_col, max_col, min_row, max_row)
+            return
 
     if (
         _can_prefill_cell_values(ws)
@@ -313,6 +325,10 @@ def _can_prefill_cell_values(ws: Worksheet) -> bool:
     if getattr(workbook, "_rich_text", False):
         return False
     if ws._pending_array_formulas:  # noqa: SLF001
+        return False
+    from wolfxl._worksheet_structural import has_pending_structure
+
+    if has_pending_structure(ws):
         return False
     return not _reader_has_array_formulas(ws)
 
