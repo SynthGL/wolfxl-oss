@@ -66,6 +66,11 @@ def create_sheet(wb: Any, title: str | None, index: int | None = None) -> Worksh
     if wb._rust_patcher is not None:  # noqa: SLF001
         wb._rust_patcher.queue_sheet_create(title, insert_at)  # noqa: SLF001
         _pending_created_titles(wb).add(title)
+        # Shield lazy reader queries about this not-yet-on-disk sheet from
+        # the Rust reader's ``Unknown sheet`` errors.
+        from wolfxl._reader_proxy import ensure_reader_proxy
+
+        ensure_reader_proxy(wb)
         wb._sheet_names.insert(insert_at, title)  # noqa: SLF001
         ws = Worksheet(wb, title)
         wb._sheets[title] = ws  # noqa: SLF001

@@ -11,6 +11,16 @@ if TYPE_CHECKING:
     from wolfxl._worksheet import Worksheet
 
 
+def _is_pending_created_sheet(ws: Worksheet) -> bool:
+    """True while a sheet exists only as a queued create_sheet operation.
+
+    Such sheets have no part on disk yet, so the Rust reader cannot answer
+    dimension/bounds queries for them and would raise ``Unknown sheet``.
+    """
+    titles = getattr(ws._workbook, "_patcher_pending_created_titles", None)  # noqa: SLF001
+    return bool(titles) and ws._title in titles  # noqa: SLF001
+
+
 def calculate_dimension(ws: Worksheet) -> str:
     """Return the used worksheet range in openpyxl's A1 range form."""
     bounds = read_dimension_bounds(ws)
@@ -24,7 +34,10 @@ def read_dimension_bounds(ws: Worksheet) -> tuple[int, int, int, int] | None:
     """Return 1-based ``(min_row, min_col, max_row, max_col)`` bounds."""
     workbook = ws._workbook  # noqa: SLF001
     rust_bounds: tuple[int, int, int, int] | None = None
-    if getattr(workbook, "_rust_reader", None) is not None:
+    if (
+        getattr(workbook, "_rust_reader", None) is not None
+        and not _is_pending_created_sheet(ws)
+    ):
         raw = workbook._rust_reader.read_sheet_bounds(ws._title)  # noqa: SLF001
         if isinstance(raw, tuple) and len(raw) == 4:
             rust_bounds = tuple(int(value) for value in raw)  # type: ignore[assignment]
@@ -56,6 +69,10 @@ def read_dimensions(ws: Worksheet) -> tuple[int, int]:
     if getattr(workbook, "_rust_reader", None) is None:
         ws._dimensions = (1, 1)  # noqa: SLF001
         return ws._dimensions  # noqa: SLF001
+    if _is_pending_created_sheet(ws):
+        # No sheet part on disk yet; report an empty footprint without
+        # querying the reader (it would raise ``Unknown sheet``).
+        return (0, 0)
     xml_dims = workbook._rust_reader.read_sheet_dimensions(ws._title)  # noqa: SLF001
     if isinstance(xml_dims, tuple) and len(xml_dims) == 2:
         ws._dimensions = (int(xml_dims[0]), int(xml_dims[1]))  # noqa: SLF001
@@ -71,7 +88,10 @@ def read_dimensions(ws: Worksheet) -> tuple[int, int]:
 
 
 def _disk_dimensions(ws: Worksheet) -> tuple[int, int]:
-    if getattr(ws._workbook, "_rust_reader", None) is None:
+    if (
+        getattr(ws._workbook, "_rust_reader", None) is None
+        or _is_pending_created_sheet(ws)
+    ):
         return (0, 0)
     dims = read_dimensions(ws)
     from wolfxl._worksheet_structural import has_pending_structure, transform_bounds_to_view
