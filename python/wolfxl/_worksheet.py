@@ -1245,8 +1245,15 @@ class Worksheet:
         return cell
 
     def _is_merged_subordinate(self, row: int, col: int) -> bool:
-        from wolfxl._worksheet_collections import _loaded_merged_range_refs
         from wolfxl._worksheet_merged_index import merged_range_index
+
+        # Fast path: index already built, skip ref-set reconstruction.
+        cached = getattr(self, "_merged_range_index", None)
+        if cached is not None:
+            return cached.is_subordinate(row, col)
+
+        # Slow path: build index from refs (only happens once per sheet).
+        from wolfxl._worksheet_collections import _loaded_merged_range_refs
 
         refs = _loaded_merged_range_refs(self)
         if not refs:
