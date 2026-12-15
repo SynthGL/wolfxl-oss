@@ -1190,7 +1190,11 @@ class Worksheet:
             and key not in cells
             and self._plain_cell_fast_path
             and not (
-                (self._merged_ranges or getattr(self._workbook, "_rust_reader", None) is not None)
+                (
+                    self._merged_ranges
+                    or self._collection_merged_ranges
+                    or getattr(self._workbook, "_rust_reader", None) is not None
+                )
                 and self._is_merged_subordinate(row, column)
             )
             and (not pending_array_formulas or key not in pending_array_formulas)
@@ -1233,7 +1237,11 @@ class Worksheet:
         if self._append_buffer:
             self._materialize_append_buffer()
         if (
-            (self._merged_ranges or getattr(self._workbook, "_rust_reader", None) is not None)
+            (
+                self._merged_ranges
+                or self._collection_merged_ranges
+                or getattr(self._workbook, "_rust_reader", None) is not None
+            )
             and self._is_merged_subordinate(row, col)
         ):
             return MergedCell(self, row, col)
@@ -1245,20 +1253,9 @@ class Worksheet:
         return cell
 
     def _is_merged_subordinate(self, row: int, col: int) -> bool:
-        from wolfxl._worksheet_merged_index import merged_range_index
+        from wolfxl._worksheet_merged_index import get_merged_range_index
 
-        # Fast path: index already built, skip ref-set reconstruction.
-        cached = getattr(self, "_merged_range_index", None)
-        if cached is not None:
-            return cached.is_subordinate(row, col)
-
-        # Slow path: build index from refs (only happens once per sheet).
-        from wolfxl._worksheet_collections import _loaded_merged_range_refs
-
-        refs = _loaded_merged_range_refs(self)
-        if not refs:
-            return False
-        return merged_range_index(self, refs).is_subordinate(row, col)
+        return get_merged_range_index(self).is_subordinate(row, col)
 
     def _mark_dirty(self, row: int, col: int) -> None:
         self._dirty.add((row, col))

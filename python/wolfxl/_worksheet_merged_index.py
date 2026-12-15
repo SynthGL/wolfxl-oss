@@ -128,11 +128,13 @@ class MergedRangeIndex:
         return found
 
 
-def merged_range_index(ws: Any, refs: Iterable[str]) -> MergedRangeIndex:
+def get_merged_range_index(ws: Any) -> MergedRangeIndex:
     """Return the worksheet's lazily-built index for its current merge refs."""
     cached = getattr(ws, "_merged_range_index", None)  # noqa: SLF001
     if cached is None:
-        cached = MergedRangeIndex(refs)
+        from wolfxl._worksheet_collections import _loaded_merged_range_refs
+
+        cached = MergedRangeIndex(_loaded_merged_range_refs(ws))
         ws._merged_range_index = cached  # noqa: SLF001
     return cached
 

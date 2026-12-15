@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from wolfxl._compat import _openpyxl_name_fallback
+from wolfxl._worksheet_merged_index import invalidate_merged_range_index
 from wolfxl.cell._merged import MergedCell
 from wolfxl._styles import Border
 from wolfxl.xml.functions import Element
@@ -213,6 +214,7 @@ class MergeCells:
         backing = self._ws_set()
         if backing is not None:
             backing.add(cell.ref)
+            invalidate_merged_range_index(self.worksheet)
         else:
             # Avoid duplicates when no worksheet is bound — match the
             # set-like semantics of the live path.
@@ -225,6 +227,7 @@ class MergeCells:
         backing = self._ws_set()
         if backing is not None:
             backing.discard(cell.ref)
+            invalidate_merged_range_index(self.worksheet)
         else:
             self._extra = [existing for existing in self._extra if existing.ref != cell.ref]
 

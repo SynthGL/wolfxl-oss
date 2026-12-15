@@ -1819,24 +1819,11 @@ def _is_cell_rich_text_like(value: Any) -> bool:
 
 def _is_merged_subordinate(cell: Cell) -> bool:
     """Return True for cells inside a merged range but not its anchor."""
-    ws = cell._ws  # noqa: SLF001
+    from wolfxl._worksheet_merged_index import get_merged_range_index
 
-    # Fast path: index already built, skip ref-set reconstruction.
-    from wolfxl._worksheet_merged_index import merged_range_index
-
-    cached = getattr(ws, "_merged_range_index", None)
-    if cached is not None:
-        return cached.is_subordinate(cell.row, cell.column)
-
-    # Slow path: build index from refs (only happens once per sheet).
-    try:
-        ranges = _merged_range_refs(ws)
-    except Exception:
-        return False
-    if not ranges:
-        return False
-
-    return merged_range_index(ws, ranges).is_subordinate(cell.row, cell.column)
+    return get_merged_range_index(cell._ws).is_subordinate(  # noqa: SLF001
+        cell.row, cell.column
+    )
 
 
 def _worksheet_is_known_unmerged(ws: Any) -> bool:

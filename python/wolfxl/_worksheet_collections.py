@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from xml.etree import ElementTree as ET
 
 from wolfxl._worksheet_merge_metadata import _merged_border_for_cell as _merged_border_for_cell
+from wolfxl._worksheet_merged_index import invalidate_merged_range_index
 from wolfxl.worksheet.cell_range import CellRange, MultiCellRange as _BaseMultiCellRange
 
 if TYPE_CHECKING:
@@ -15,18 +16,31 @@ if TYPE_CHECKING:
 
 def _loaded_merged_range_refs(ws: Worksheet) -> set[str]:
     """Load native merge metadata once, retaining pending additions/removals."""
-    if not ws._merged_ranges_loaded:  # noqa: SLF001
-        reader = getattr(ws._workbook, "_rust_reader", None)  # noqa: SLF001
+    merged = getattr(ws, "_merged_ranges", None)
+    if merged is None:
+        merged = set()
+        try:
+            ws._merged_ranges = merged  # noqa: SLF001
+        except AttributeError:
+            pass
+    collection = getattr(ws, "_collection_merged_ranges", None) or set()
+    if not getattr(ws, "_merged_ranges_loaded", False):
+        wb = getattr(ws, "_workbook", None)
+        reader = getattr(wb, "_rust_reader", None) if wb is not None else None
         if reader is not None:
             try:
-                read_ranges = getattr(
-                    reader, "read_merged_ranges_if_present", reader.read_merged_ranges
-                )
-                ws._merged_ranges.update(str(ref) for ref in read_ranges(ws._title))  # noqa: SLF001
+                read_ranges = getattr(reader, "read_merged_ranges_if_present", None)
+                if read_ranges is None:
+                    read_ranges = reader.read_merged_ranges
+                title = getattr(ws, "_title", getattr(ws, "title", ""))
+                merged.update(str(ref) for ref in read_ranges(title))
             except Exception:
                 pass
-        ws._merged_ranges_loaded = True  # noqa: SLF001
-    return (ws._merged_ranges | ws._collection_merged_ranges) - ws._pending_unmerged_ranges  # noqa: SLF001
+        try:
+            ws._merged_ranges_loaded = True  # noqa: SLF001
+        except AttributeError:
+            pass
+    return (merged | collection) - getattr(ws, "_pending_unmerged_ranges", set())
 
 
 def _invalidate_streaming_merge_cache(ws: Worksheet) -> None:
@@ -234,6 +248,7 @@ class MultiCellRange(_BaseMultiCellRange):
         self._ws._collection_merged_ranges.discard(range_string)  # noqa: SLF001
         self._ws._merged_ranges_loaded = True  # noqa: SLF001
         self._ws._pending_collection_merged_ranges.discard(range_string)  # noqa: SLF001
+        invalidate_merged_range_index(self._ws)
 
     def __repr__(self) -> str:
         return f"<MultiCellRange {[str(rng) for rng in self.ranges]}>"
@@ -299,6 +314,7 @@ def merge_cells(ws: Worksheet, range_string: str) -> None:
     _invalidate_clean_merge_anchor_border(ws, range_string)
     ws._merged_ranges_loaded = True  # noqa: SLF001
     _discard_merged_subordinate_cells(ws, range_string)
+    invalidate_merged_range_index(ws)
 
 
 def unmerge_cells(ws: Worksheet, range_string: str) -> None:

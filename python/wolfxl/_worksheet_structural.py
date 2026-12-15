@@ -525,7 +525,11 @@ def has_pending_structure(ws: Worksheet) -> bool:
     wb = getattr(ws, "_workbook", None)
     if wb is None:
         return False
-    title = ws._title  # noqa: SLF001
+    if not getattr(wb, "_pending_axis_shifts", ()) and not getattr(
+        wb, "_pending_range_moves", ()
+    ):
+        return False
+    title = getattr(ws, "_title", getattr(ws, "title", None))
     for op in getattr(wb, "_pending_axis_shifts", ()):
         if op[0] == title:
             return True
@@ -539,8 +543,12 @@ def view_to_source_coord(ws: Worksheet, row: int, col: int) -> tuple[int, int] |
     wb = getattr(ws, "_workbook", None)
     if wb is None:
         return (row, col)
-    title = ws._title  # noqa: SLF001
-    for move in reversed(getattr(wb, "_pending_range_moves", ())):
+    moves = getattr(wb, "_pending_range_moves", ())
+    shifts = getattr(wb, "_pending_axis_shifts", ())
+    if not moves and not shifts:
+        return (row, col)
+    title = getattr(ws, "_title", getattr(ws, "title", None))
+    for move in reversed(moves):
         if move[0] != title:
             continue
         _, min_col, min_row, max_col, max_row, rows, cols, _translate = move
@@ -553,7 +561,7 @@ def view_to_source_coord(ws: Worksheet, row: int, col: int) -> tuple[int, int] |
             col -= cols
         elif min_row <= row <= max_row and min_col <= col <= max_col:
             return None
-    for sheet, axis, idx, n in reversed(getattr(wb, "_pending_axis_shifts", ())):
+    for sheet, axis, idx, n in reversed(shifts):
         if sheet != title:
             continue
         coord = row if axis == "row" else col
@@ -595,9 +603,13 @@ def transform_bounds_to_view(
     wb = getattr(ws, "_workbook", None)
     if wb is None or bounds is None:
         return bounds
-    title = ws._title  # noqa: SLF001
+    moves = getattr(wb, "_pending_range_moves", ())
+    shifts = getattr(wb, "_pending_axis_shifts", ())
+    if not moves and not shifts:
+        return bounds
+    title = getattr(ws, "_title", getattr(ws, "title", None))
     min_row, min_col, max_row, max_col = bounds
-    for sheet, axis, idx, n in getattr(wb, "_pending_axis_shifts", ()):
+    for sheet, axis, idx, n in shifts:
         if sheet != title:
             continue
         if axis == "row":
@@ -610,7 +622,7 @@ def transform_bounds_to_view(
             if shifted is None:
                 return None
             min_col, max_col = shifted
-    for move in getattr(wb, "_pending_range_moves", ()):
+    for move in moves:
         if move[0] != title:
             continue
         _, m_min_col, m_min_row, m_max_col, m_max_row, rows, cols, _translate = move
