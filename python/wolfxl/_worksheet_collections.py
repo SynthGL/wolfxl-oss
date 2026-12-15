@@ -222,6 +222,7 @@ class MultiCellRange(_BaseMultiCellRange):
         _invalidate_clean_merge_anchor_border(self._ws, range_string)
         self._ws._merged_ranges_loaded = True  # noqa: SLF001
         self._ws._pending_collection_merged_ranges.add(range_string)  # noqa: SLF001
+        invalidate_merged_range_index(self._ws)
 
     def remove(self, coord: Any) -> None:
         range_string = _coerce_range_string(coord)
@@ -309,6 +310,7 @@ def unmerge_cells(ws: Worksheet, range_string: str) -> None:
     ws._pending_collection_merged_ranges.discard(range_string)  # noqa: SLF001
     ws._merged_ranges_loaded = True  # noqa: SLF001
     ws._pending_unmerged_ranges.add(range_string)  # noqa: SLF001
+    invalidate_merged_range_index(ws)
 
 
 def _discard_merged_subordinate_cells(ws: Worksheet, range_string: str) -> None:

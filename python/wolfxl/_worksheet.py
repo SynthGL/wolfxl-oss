@@ -443,6 +443,7 @@ class Worksheet:
         "_sheet_state", "_sheet_state_dirty",
         "_merged_ranges", "_merged_ranges_loaded", "_collection_merged_ranges",
         "_pending_collection_merged_ranges", "_pending_unmerged_ranges",
+        "_merged_range_index",
         "_print_area", "_sheet_visibility_cache",
         # Read caches populated lazily on first access.
         "_style_payload_cache", "_style_component_cache",
@@ -1245,21 +1246,12 @@ class Worksheet:
 
     def _is_merged_subordinate(self, row: int, col: int) -> bool:
         from wolfxl._worksheet_collections import _loaded_merged_range_refs
+        from wolfxl._worksheet_merged_index import merged_range_index
 
         refs = _loaded_merged_range_refs(self)
-        for ref in refs:
-            try:
-                min_col, min_row, max_col, max_row = range_boundaries(str(ref))
-            except Exception:
-                continue
-            if None in (min_col, min_row, max_col, max_row):
-                continue
-            if (
-                int(min_row) <= row <= int(max_row)
-                and int(min_col) <= col <= int(max_col)
-            ):
-                return not (row == int(min_row) and col == int(min_col))
-        return False
+        if not refs:
+            return False
+        return merged_range_index(self, refs).is_subordinate(row, col)
 
     def _mark_dirty(self, row: int, col: int) -> None:
         self._dirty.add((row, col))

@@ -71,10 +71,13 @@ class WorksheetCopy:
         _copy_column_dimensions(self.source, self.target)
 
     def _copy_merged_cells(self) -> None:
+        from wolfxl._worksheet_merged_index import invalidate_merged_range_index
+
         refs = {str(rng) for rng in self.source.merged_cells.ranges}
         self.target._merged_ranges = set(refs)  # noqa: SLF001
         self.target._collection_merged_ranges = set(refs)  # noqa: SLF001
         self.target._pending_collection_merged_ranges.update(refs)  # noqa: SLF001
+        invalidate_merged_range_index(self.target)
 
     def _materialize_source_cells(self) -> None:
         if self.source._cells:  # noqa: SLF001

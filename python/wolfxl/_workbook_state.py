@@ -182,6 +182,9 @@ def _mark_workbook_known_unmerged(wb: Any) -> None:
             ws._merged_ranges_loaded = True  # noqa: SLF001
             ws._merged_ranges.clear()  # noqa: SLF001
             ws._collection_merged_ranges.clear()  # noqa: SLF001
+            from wolfxl._worksheet_merged_index import invalidate_merged_range_index
+
+            invalidate_merged_range_index(ws)
         except Exception:
             continue
 

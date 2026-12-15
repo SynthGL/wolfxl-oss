@@ -61,6 +61,7 @@ def initialize_worksheet_state(
     ws._collection_merged_ranges: set[str] = set()  # noqa: SLF001
     ws._pending_collection_merged_ranges: set[str] = set()  # noqa: SLF001
     ws._pending_unmerged_ranges: set[str] = set()  # noqa: SLF001
+    ws._merged_range_index: Any | None = None  # noqa: SLF001
     ws._print_area: str | None = None  # noqa: SLF001
     ws._sheet_visibility_cache: dict[str, Any] | None = None  # noqa: SLF001
 

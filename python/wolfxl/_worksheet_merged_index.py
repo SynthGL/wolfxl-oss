@@ -130,7 +130,7 @@ class MergedRangeIndex:
 
 def merged_range_index(ws: Any, refs: Iterable[str]) -> MergedRangeIndex:
     """Return the worksheet's lazily-built index for its current merge refs."""
-    cached = ws._merged_range_index  # noqa: SLF001
+    cached = getattr(ws, "_merged_range_index", None)  # noqa: SLF001
     if cached is None:
         cached = MergedRangeIndex(refs)
         ws._merged_range_index = cached  # noqa: SLF001

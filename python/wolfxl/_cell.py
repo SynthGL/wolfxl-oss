@@ -1824,16 +1824,11 @@ def _is_merged_subordinate(cell: Cell) -> bool:
         ranges = _merged_range_refs(ws)
     except Exception:
         return False
-    for ref in ranges:
-        try:
-            min_col, min_row, max_col, max_row = range_boundaries(str(ref))
-        except Exception:
-            continue
-        if None in (min_col, min_row, max_col, max_row):
-            continue
-        if int(min_row) <= cell.row <= int(max_row) and int(min_col) <= cell.column <= int(max_col):
-            return not (cell.row == int(min_row) and cell.column == int(min_col))
-    return False
+    if not ranges:
+        return False
+    from wolfxl._worksheet_merged_index import merged_range_index
+
+    return merged_range_index(ws, ranges).is_subordinate(cell.row, cell.column)
 
 
 def _worksheet_is_known_unmerged(ws: Any) -> bool:
