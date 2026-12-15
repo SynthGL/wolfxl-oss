@@ -33,7 +33,10 @@ def append_row(ws: Worksheet, iterable: Iterable[Any]) -> None:
     ws._plain_cell_fast_path = False  # noqa: SLF001
     if not ws._append_buffer:  # noqa: SLF001
         if getattr(ws._workbook, "_rust_reader", None) is not None:
-            ws._next_append_row = max(ws._next_append_row, ws._bounds_max_row() + 1)  # noqa: SLF001
+            # Use the real last used row (0 when the sheet is empty) instead of
+            # ``max_row``, which reports 1 for empty sheets and would push the
+            # first appended row to row 2 in modify mode.
+            ws._next_append_row = max(ws._next_append_row, _append_base_row(ws) + 1)  # noqa: SLF001
         ws._append_buffer_start = ws._next_append_row  # noqa: SLF001
     ws._append_buffer.append(row)  # noqa: SLF001
     ncols = len(row)
@@ -184,6 +187,24 @@ def normalize_style_spec(spec: Any) -> dict[str, Any] | None:
     )
 
 
+def _append_base_row(ws: Worksheet) -> int:
+    """Return the last used row, or 0 when the worksheet has no content."""
+    from wolfxl._worksheet_bounds import read_dimension_bounds
+
+    bounds = read_dimension_bounds(ws)
+    return bounds[2] if bounds is not None else 0
+
+
+def _has_merged_ranges(ws: Worksheet) -> bool:
+    """Return whether merged-subordinate checks are needed for this sheet."""
+    if getattr(ws, "_merged_ranges", None) or getattr(
+        ws, "_collection_merged_ranges", None
+    ):
+        return True
+    workbook = getattr(ws, "_workbook", None)
+    return getattr(workbook, "_rust_reader", None) is not None
+
+
 def materialize_append_buffer(ws: Worksheet) -> None:
     """Convert a worksheet append buffer into dirty Cell objects."""
     start = ws._append_buffer_start  # noqa: SLF001
@@ -191,9 +212,14 @@ def materialize_append_buffer(ws: Worksheet) -> None:
     if not buffer:
         return
     ws._append_buffer = []  # noqa: SLF001
+    check_merged = _has_merged_ranges(ws)
     for row_offset, row_values in enumerate(buffer):
         row_index = start + row_offset
         for col_index, value in enumerate(row_values, start=1):
+            if check_merged and ws._is_merged_subordinate(row_index, col_index):  # noqa: SLF001
+                # Values buffered before a merge are discarded for non-anchor
+                # cells, matching openpyxl's merge_cells() semantics.
+                continue
             if hasattr(value, "value") and hasattr(value, "coordinate"):
                 value = value.value
             ws.cell(row=row_index, column=col_index, value=value)
@@ -205,13 +231,18 @@ def materialize_bulk_writes(ws: Worksheet) -> None:
     if not writes:
         return
     ws._bulk_writes = []  # noqa: SLF001
+    check_merged = _has_merged_ranges(ws)
     for grid, start_row, start_col, _plain_values_only, style_grid in writes:
         for row_offset, row_values in enumerate(grid):
+            row_index = start_row + row_offset
             for col_offset, value in enumerate(row_values):
+                col_index = start_col + col_offset
+                if check_merged and ws._is_merged_subordinate(row_index, col_index):  # noqa: SLF001
+                    continue
                 if value is not None:
                     cell = ws.cell(
-                        row=start_row + row_offset,
-                        column=start_col + col_offset,
+                        row=row_index,
+                        column=col_index,
                         value=value,
                     )
                     if style_grid is not None:
