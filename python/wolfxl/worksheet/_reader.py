@@ -377,8 +377,11 @@ class WorksheetReader:
             return
         ranges = {cell.ref for cell in self.parser.merged_cells.mergeCell}
         if hasattr(self.ws, "_merged_ranges"):
+            from wolfxl._worksheet_merged_index import invalidate_merged_range_index
+
             self.ws._merged_ranges = set(ranges)
             self.ws._collection_merged_ranges = set()
+            invalidate_merged_range_index(self.ws)
             return
         self.ws.merged_cells = " ".join(sorted(ranges))
 

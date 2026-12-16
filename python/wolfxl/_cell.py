@@ -36,7 +36,7 @@ from wolfxl.styles.protection import Protection
 from wolfxl._utils import column_letter as _column_letter
 from wolfxl._utils import rowcol_to_a1
 from wolfxl._worksheet_rich_text import runs_payload_to_cellrichtext
-from wolfxl.utils.cell import column_index_from_string, range_boundaries
+from wolfxl.utils.cell import column_index_from_string
 from wolfxl.utils.exceptions import IllegalCharacterError
 from wolfxl.utils.numbers import is_date_format
 
@@ -1102,7 +1102,10 @@ class Cell:
         reader = getattr(wb, "_rust_reader", None)
         if reader is None:
             return None
-        payload = reader.read_cell_rich_text(ws.title, self.coordinate)
+        source = self._reader_coordinate()
+        if source is None:
+            return None
+        payload = reader.read_cell_rich_text(ws.title, rowcol_to_a1(*source))
         return runs_payload_to_cellrichtext(payload)
 
     @rich_text.setter
@@ -1319,12 +1322,24 @@ class Cell:
     # Read helpers (dispatch to Rust via workbook)
     # ------------------------------------------------------------------
 
+    def _reader_coordinate(self) -> tuple[int, int] | None:
+        ws = self._ws
+        if getattr(getattr(ws, "_workbook", None), "_rust_reader", None) is None:
+            return (self._row, self._col)
+        from wolfxl._worksheet_structural import view_to_source_coord
+
+        return view_to_source_coord(ws, self._row, self._col)
+
     def _read_value(self) -> Any:
         wb = self._rust_workbook()
         if wb is None:
             return None
         if getattr(wb, "_rust_reader", None) is None:
             return None
+        source = self._reader_coordinate()
+        if source is None:
+            return None
+        coordinate = rowcol_to_a1(*source)
         # RFC-057: tag the cell with array / data-table metadata
         # before falling through to the regular payload read.  The
         # reader returns ``None`` for plain cells so the cost is one
@@ -1332,7 +1347,7 @@ class Cell:
         try:
             af_payload = wb._rust_reader.read_cell_array_formula(  # noqa: SLF001
                 self._ws.title,
-                self.coordinate,
+                coordinate,
             )
         except AttributeError:
             af_payload = None
@@ -1356,7 +1371,7 @@ class Cell:
                 self._formula_type = "array_child"
         payload = wb._rust_reader.read_cell_value(  # noqa: SLF001
             self._ws.title,
-            self.coordinate,
+            coordinate,
             getattr(wb, "_data_only", False),
         )
         return _payload_to_python(payload)
@@ -1368,10 +1383,14 @@ class Cell:
         reader = getattr(wb, "_rust_reader", None)
         if reader is None:
             return None
+        source = self._reader_coordinate()
+        if source is None:
+            return None
+        coordinate = rowcol_to_a1(*source)
         try:
             records = reader.read_sheet_records(
                 self._ws.title,
-                f"{self.coordinate}:{self.coordinate}",
+                f"{coordinate}:{coordinate}",
                 getattr(wb, "_data_only", False),
                 False,
                 True,
@@ -1415,15 +1434,21 @@ class Cell:
                 self._format_payload = entry[0]
                 return self._format_payload
             _disable_style_payload_cache(self._ws)
+        source = self._reader_coordinate()
+        if source is None:
+            self._format_payload = None
+            return None
         read_cell_format_rc = getattr(reader, "read_cell_format_rc", None)
         if read_cell_format_rc is not None:
             self._format_payload = read_cell_format_rc(
                 self._ws.title,
-                self._row,
-                self._col,
+                source[0],
+                source[1],
             )
             return self._format_payload
-        self._format_payload = reader.read_cell_format(self._ws.title, self.coordinate)
+        self._format_payload = reader.read_cell_format(
+            self._ws.title, rowcol_to_a1(*source)
+        )
         return self._format_payload
 
     def _read_font(self) -> Font:
@@ -1489,9 +1514,12 @@ class Cell:
         merged_border = _merged_border_for_cell(self._ws, self.row, self.column)
         if merged_border is not None:
             return merged_border
+        source = self._reader_coordinate()
+        if source is None:
+            return Border()
         payload = reader.read_cell_border(
             self._ws.title,
-            self.coordinate,
+            rowcol_to_a1(*source),
         )
         return _border_payload_to_border(payload)
 
@@ -1556,10 +1584,14 @@ class Cell:
         reader = getattr(wb, "_rust_reader", None)
         if reader is None:
             return 0
+        source = self._reader_coordinate()
+        if source is None:
+            return 0
+        coordinate = rowcol_to_a1(*source)
         try:
             records = reader.read_sheet_records(
                 self._ws.title,
-                f"{self.coordinate}:{self.coordinate}",
+                f"{coordinate}:{coordinate}",
                 getattr(wb, "_data_only", False),
                 True,
                 True,
@@ -1651,6 +1683,10 @@ def _can_build_style_payload_cache(ws: Worksheet) -> bool:
     if reader is None:
         return False
     if getattr(wb, "_format", "xlsx") != "xlsx":
+        return False
+    from wolfxl._worksheet_structural import reader_serves_view
+
+    if not reader_serves_view(ws):
         return False
     if not hasattr(reader, "read_sheet_style_ids"):
         return False
@@ -1783,21 +1819,11 @@ def _is_cell_rich_text_like(value: Any) -> bool:
 
 def _is_merged_subordinate(cell: Cell) -> bool:
     """Return True for cells inside a merged range but not its anchor."""
-    ws = cell._ws  # noqa: SLF001
-    try:
-        ranges = _merged_range_refs(ws)
-    except Exception:
-        return False
-    for ref in ranges:
-        try:
-            min_col, min_row, max_col, max_row = range_boundaries(str(ref))
-        except Exception:
-            continue
-        if None in (min_col, min_row, max_col, max_row):
-            continue
-        if int(min_row) <= cell.row <= int(max_row) and int(min_col) <= cell.column <= int(max_col):
-            return not (cell.row == int(min_row) and cell.column == int(min_col))
-    return False
+    from wolfxl._worksheet_merged_index import get_merged_range_index
+
+    return get_merged_range_index(cell._ws).is_subordinate(  # noqa: SLF001
+        cell.row, cell.column
+    )
 
 
 def _worksheet_is_known_unmerged(ws: Any) -> bool:
@@ -1828,7 +1854,9 @@ def _merged_range_refs(ws: Any) -> set[str]:
     if reader is None:
         return set()
     try:
-        refs = {str(ref) for ref in reader.read_merged_ranges(ws._title)}  # noqa: SLF001
+        from wolfxl._worksheet_structural import source_ranges_to_view
+
+        refs = source_ranges_to_view(ws, reader.read_merged_ranges(ws._title))  # noqa: SLF001
     except Exception:
         return set(getattr(ws, "_merged_ranges", set()))
     try:

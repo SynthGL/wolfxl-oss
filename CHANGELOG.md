@@ -10,6 +10,17 @@
 
 ### Fixed
 
+- Keep cell values and styles written after `insert_rows`, `delete_rows` or
+  `move_range` on a workbook opened with `load_workbook`. Saving now applies
+  structural operations and cell writes in call order, where later writes
+  were lost or landed in shifted cells (#124).
+- Match openpyxl for merged cells and `append` on loaded workbooks, and read
+  sheets created in the same session without an "Unknown sheet" error (#124).
+- Accept float font sizes such as openpyxl's `11.0` when styling cells of a
+  loaded workbook, and keep half-point sizes such as `10.5` (#124).
+- Number new styles from the actual entries in `styles.xml` when its `count`
+  attribute is stale, so added cell formats no longer point at the wrong
+  style (#124).
 - Read large integer literals in XLSX cells and cached formula results
   without rounding through a floating-point number in Python (`wolfxl`
   and `wolfxl-reader`, #134). Decimal and exponent forms remain floats.

@@ -1661,7 +1661,7 @@ fn rename_chart_pivot_source_sheet_refs(name: &str, renames: &[(String, String)]
     current
 }
 
-fn rename_formula_sheet_refs(formula: &str, renames: &[(String, String)]) -> String {
+pub(super) fn rename_formula_sheet_refs(formula: &str, renames: &[(String, String)]) -> String {
     let had_prefix = formula.starts_with('=');
     let mut current = if had_prefix {
         formula.to_string()
@@ -1863,8 +1863,7 @@ pub(super) fn has_pending_save_work(patcher: &XlsxPatcher) -> bool {
         || !patcher.queued_comments.is_empty()
         || !patcher.queued_sheet_renames.is_empty()
         || !patcher.queued_sheet_moves.is_empty()
-        || !patcher.queued_axis_shifts.is_empty()
-        || !patcher.queued_range_moves.is_empty()
+        || !patcher.queued_structural_ops.is_empty()
         || !patcher.queued_sheet_copies.is_empty()
         || !patcher.queued_sheet_creates.is_empty()
         || !patcher.queued_sheet_deletes.is_empty()
@@ -1898,18 +1897,22 @@ pub(super) fn copy_source_file_phase(patcher: &XlsxPatcher, output_path: &str) -
     })
 }
 
-/// Forget the parts a completed in-place save already wrote into the source.
+/// Forget the work a completed in-place save already wrote into the source.
 ///
 /// An in-place save rewrites the file the patcher reads from, so the added
-/// parts, deletions, rels graphs, and content-type ops of that save now live in
-/// the source. Keeping them would make the next save treat the new source
-/// entries as additions (`file_adds` collision) and re-apply stale part bytes
-/// over the current source.
+/// parts, deletions, rels graphs, content-type ops, cell edits, and structural
+/// ops of that save now live in the source. Keeping them would make the next
+/// save treat the new source entries as additions (`file_adds` collision),
+/// re-apply stale part bytes over the current source, and shift cells twice.
 fn reset_after_in_place_save(patcher: &mut XlsxPatcher) {
     patcher.file_adds.clear();
     patcher.file_deletes.clear();
     patcher.rels_patches.clear();
     patcher.queued_content_type_ops.clear();
+    patcher.value_patches.clear();
+    patcher.format_patches.clear();
+    patcher.sealed_cell_epochs.clear();
+    patcher.queued_structural_ops.clear();
 }
 
 pub(super) fn drain_permissive_seed_file_patches_phase(

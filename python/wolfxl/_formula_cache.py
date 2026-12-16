@@ -104,16 +104,14 @@ def saved_formula_results(wb: Any) -> tuple[dict[str, Any] | None, bool]:
     A what-if ``recalculate()`` never changes the workbook, so it never affects
     this decision.
     """
-    if getattr(wb, "_pending_axis_shifts", None) or getattr(wb, "_pending_range_moves", None):
-        wb._cells_relocated_on_save = True  # noqa: SLF001
     state = getattr(wb, "_calculated_state", None)
     if state is None:
         return None, False
     if getattr(wb, "_cells_relocated_on_save", False):
-        # Row, column and range moves in modify mode relocate cells only in the
-        # saved package; in-memory cells keep their old addresses. Results keyed
-        # by those addresses would land on the wrong formulas, so they are
-        # never written for this workbook object.
+        # Row, column and range moves in modify mode relocate cells in the
+        # saved package, while the reader the calculation used still serves
+        # the source layout. Results keyed by source addresses would land on
+        # the wrong formulas, so they are never written for this workbook.
         return {}, True
     if calculation_state(wb) != state:
         return {}, True

@@ -182,6 +182,9 @@ def _mark_workbook_known_unmerged(wb: Any) -> None:
             ws._merged_ranges_loaded = True  # noqa: SLF001
             ws._merged_ranges.clear()  # noqa: SLF001
             ws._collection_merged_ranges.clear()  # noqa: SLF001
+            from wolfxl._worksheet_merged_index import invalidate_merged_range_index
+
+            invalidate_merged_range_index(ws)
         except Exception:
             continue
 
@@ -441,8 +444,6 @@ def initialize_pending_state(wb: Any) -> None:
     wb._calc_properties_cache = None
     wb._calc_properties_original = None
     wb._views_cache = None
-    wb._pending_axis_shifts = []
-    wb._pending_range_moves = []
     wb._pending_sheet_copies = []
     wb._pending_chart_adds = {}
     wb._pending_source_chart_ops = []

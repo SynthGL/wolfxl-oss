@@ -79,8 +79,8 @@ use crate::ooxml_util;
 use conditional_formatting::{CfRulePatch, ConditionalFormattingPatch};
 use patcher_drawing::parse_queued_image_anchor;
 use patcher_models::{
-    AxisShift, QueuedChartAdd, QueuedChartRemove, QueuedImageAdd, RangeMove, SheetCopyOp,
-    SheetCreateOp,
+    AxisShift, CellPatchEpoch, QueuedChartAdd, QueuedChartRemove, QueuedImageAdd, RangeMove,
+    SheetCopyOp, SheetCreateOp, StructuralOp,
 };
 use patcher_payload::{
     dict_to_border_spec, dict_to_format_spec, dict_to_threaded_entry, extract_bool,
@@ -255,20 +255,18 @@ pub struct XlsxPatcher {
     /// updates `sheet_paths` and `sheet_order` immediately so subsequent
     /// sheet-scoped mutations can use the new openpyxl-visible title.
     queued_sheet_renames: Vec<(String, String)>,
-    /// Per-workbook structural-shift queue (RFC-030 / RFC-031). Each
-    /// entry is `(sheet, axis, idx, n)` where `axis` is "row" or "col"
-    /// and `n` is signed (positive = insert, negative = delete).
-    /// Drained by Phase 2.5i during `do_save`. Order is append order
-    /// — the Python coordinator validates `idx >= 1` and `amount >= 1`
-    /// before queueing.
-    queued_axis_shifts: Vec<AxisShift>,
-    /// Per-workbook range-move queue (RFC-034). Each entry describes
-    /// one paste-style relocation of a rectangular block. Drained by
-    /// Phase 2.5j during `do_save`, AFTER axis shifts so a sequence
-    /// like `insert_rows(2, 3)` then `move_range("C3:E10", rows=5)`
-    /// is applied in source order against the post-shift coordinate
-    /// space.
-    queued_range_moves: Vec<RangeMove>,
+    /// Per-workbook structural op queue (RFC-030 / RFC-031 / RFC-034):
+    /// row/column shifts and paste-style range moves in user-call order,
+    /// each running in the coordinate space produced by the previous op.
+    /// Drained by Phase 2.5i during `do_save`. The Python coordinator
+    /// validates indices and destination bounds before queueing.
+    queued_structural_ops: Vec<StructuralOp>,
+    /// Cell value/format patches sealed when each structural op was
+    /// queued: `sealed_cell_epochs[i]` holds the edits made before op `i`
+    /// (and after op `i - 1`), in the coordinates op `i` reads. Edits
+    /// made after the last op stay in `value_patches`/`format_patches`.
+    /// Always the same length as `queued_structural_ops`.
+    sealed_cell_epochs: Vec<CellPatchEpoch>,
     /// Per-workbook sheet-copy queue (RFC-035). Each entry is a
     /// `(src_title, dst_title)` pair in user-call order. Drained by
     /// Phase 2.7 during `do_save`, BEFORE every per-sheet phase so
@@ -550,8 +548,8 @@ impl XlsxPatcher {
             queued_persons: Vec::new(),
             queued_sheet_moves: Vec::new(),
             queued_sheet_renames: Vec::new(),
-            queued_axis_shifts: Vec::new(),
-            queued_range_moves: Vec::new(),
+            queued_structural_ops: Vec::new(),
+            sealed_cell_epochs: Vec::new(),
             queued_sheet_copies: Vec::new(),
             queued_sheet_creates: Vec::new(),
             queued_sheet_deletes: Vec::new(),
@@ -1204,6 +1202,16 @@ impl XlsxPatcher {
         }
         rename_tuple_sheet_keys(&mut self.value_patches, old_name, new_name);
         rename_tuple_sheet_keys(&mut self.format_patches, old_name, new_name);
+        for epoch in &mut self.sealed_cell_epochs {
+            rename_tuple_sheet_keys(&mut epoch.values, old_name, new_name);
+            rename_tuple_sheet_keys(&mut epoch.formats, old_name, new_name);
+        }
+        for op in &mut self.queued_structural_ops {
+            if op.sheet() == old_name {
+                *op.sheet_mut() = new_name.to_string();
+            }
+        }
+        self.rename_late_formula_refs(old_name, new_name);
         rename_hash_key(&mut self.queued_dv_patches, old_name, new_name);
         rename_hash_key(&mut self.queued_cf_patches, old_name, new_name);
         rename_hash_key(&mut self.queued_content_type_ops, old_name, new_name);
@@ -1265,6 +1273,17 @@ impl XlsxPatcher {
         self.queued_cf_patches.remove(title);
         self.value_patches.retain(|(sheet, _), _| sheet != title);
         self.format_patches.retain(|(sheet, _), _| sheet != title);
+        for epoch in &mut self.sealed_cell_epochs {
+            epoch.values.retain(|(sheet, _), _| sheet != title);
+            epoch.formats.retain(|(sheet, _), _| sheet != title);
+        }
+        for op in &mut self.queued_structural_ops {
+            // An empty title never names a sheet, so the save skips the op
+            // even if a new sheet later takes this title.
+            if op.sheet() == title {
+                op.sheet_mut().clear();
+            }
+        }
         self.queued_hyperlinks.remove(title);
         self.queued_tables.remove(title);
         self.queued_table_growth.remove(title);
@@ -1790,9 +1809,9 @@ impl XlsxPatcher {
     /// coordinator validates `idx >= 1` and `amount >= 1` before
     /// queueing so this method does NOT re-validate.
     ///
-    /// Drained by Phase 2.5i during `do_save`. Order is append order
-    /// — multi-op sequencing matters (each op runs in the coordinate
-    /// space produced by the previous op).
+    /// Cell patches queued so far are sealed into the epoch this op
+    /// reads; later cell patches use the post-op coordinate space.
+    /// Drained by Phase 2.5i during `do_save` in queue order.
     fn queue_axis_shift(&mut self, sheet: &str, axis: &str, idx: u32, n: i32) -> PyResult<()> {
         if axis != "row" && axis != "col" {
             return Err(PyErr::new::<PyValueError, _>(format!(
@@ -1804,12 +1823,12 @@ impl XlsxPatcher {
                 "queue_axis_shift: idx must be >= 1",
             ));
         }
-        self.queued_axis_shifts.push(AxisShift {
+        self.push_structural_op(StructuralOp::AxisShift(AxisShift {
             sheet: sheet.to_string(),
             axis: axis.to_string(),
             idx,
             n,
-        });
+        }));
         Ok(())
     }
 
@@ -1822,8 +1841,8 @@ impl XlsxPatcher {
     /// (default false — matches openpyxl). The Python coordinator
     /// validates corners and destination bounds before queueing.
     ///
-    /// Drained by Phase 2.5j during `do_save`. Ops apply in append
-    /// order; each op runs against the post-previous-op bytes.
+    /// Seals pending cell patches like `queue_axis_shift`. Drained by
+    /// Phase 2.5i in queue order; each op runs against the post-previous-op bytes.
     #[allow(clippy::too_many_arguments)]
     fn queue_range_move(
         &mut self,
@@ -1846,7 +1865,7 @@ impl XlsxPatcher {
                 "queue_range_move: src_min must be <= src_max on both axes",
             ));
         }
-        self.queued_range_moves.push(RangeMove {
+        self.push_structural_op(StructuralOp::RangeMove(RangeMove {
             sheet: sheet.to_string(),
             src_min_col,
             src_min_row,
@@ -1855,7 +1874,7 @@ impl XlsxPatcher {
             d_row,
             d_col,
             translate,
-        });
+        }));
         Ok(())
     }
 
@@ -2208,6 +2227,43 @@ impl XlsxPatcher {
         Ok(())
     }
 
+    /// Seal the cell patches queued so far into the epoch `op` reads, then
+    /// queue `op`. Later cell patches use the post-op coordinate space.
+    fn push_structural_op(&mut self, op: StructuralOp) {
+        self.sealed_cell_epochs.push(CellPatchEpoch {
+            values: std::mem::take(&mut self.value_patches),
+            formats: std::mem::take(&mut self.format_patches),
+        });
+        self.queued_structural_ops.push(op);
+    }
+
+    /// Rewrite sheet references in formulas that the save applies after the
+    /// worksheet sheet-rename phase: every epoch after the first structural
+    /// op, plus the open epoch once any op is queued. The rename phase
+    /// rewrites the source and the first epoch itself.
+    fn rename_late_formula_refs(&mut self, old_name: &str, new_name: &str) {
+        if self.queued_structural_ops.is_empty() {
+            return;
+        }
+        let renames = [(old_name.to_string(), new_name.to_string())];
+        let late_values = self
+            .sealed_cell_epochs
+            .iter_mut()
+            .skip(1)
+            .map(|epoch| &mut epoch.values)
+            .chain(std::iter::once(&mut self.value_patches));
+        for values in late_values {
+            for patch in values.values_mut() {
+                match &mut patch.value {
+                    Some(CellValue::Formula(text)) | Some(CellValue::ArrayFormula { text, .. }) => {
+                        *text = patcher_workbook::rename_formula_sheet_refs(text, &renames);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
     fn do_save(&mut self, output_path: &str) -> PyResult<()> {
         if !self.has_pending_save_work() {
             patcher_workbook::copy_source_file_phase(self, output_path)?;
@@ -2216,8 +2272,7 @@ impl XlsxPatcher {
         let structural_calculation_edit = !self.queued_sheet_deletes.is_empty()
             || !self.queued_sheet_creates.is_empty()
             || !self.queued_sheet_copies.is_empty()
-            || !self.queued_axis_shifts.is_empty()
-            || !self.queued_range_moves.is_empty();
+            || !self.queued_structural_ops.is_empty();
 
         let mut zip = open_source_zip(&self.file_path)?;
 
@@ -2295,8 +2350,13 @@ impl XlsxPatcher {
         }
 
         // --- Phase 1 / 2: Styles + cell patches ---
-        let (mut styles_xml, sheet_cell_patches) =
+        // One batch per cell-patch epoch; Phase 3 writes the first and the
+        // structural phase writes each later batch right before its op.
+        let (mut styles_xml, sheet_cell_batches) =
             patcher_cells::build_sheet_cell_patches_phase(self, &mut zip)?;
+        let (first_cell_batch, later_cell_batches) = sheet_cell_batches
+            .split_first()
+            .expect("cell patch batches include the open epoch");
 
         // --- Phase 2.5: Build <dataValidations> blocks from queued DV
         // patches (RFC-025).  Each queued sheet gets exactly one
@@ -2672,7 +2732,7 @@ impl XlsxPatcher {
 
         patcher_sheet_blocks::apply_worksheet_xml_patch_phase(
             self,
-            &sheet_cell_patches,
+            first_cell_batch,
             &save.local_blocks,
             &autofilter_hidden_rows,
             &mut save.file_patches,
@@ -2773,41 +2833,33 @@ impl XlsxPatcher {
             combined_deletes,
         );
 
-        // --- Phase 2.5i: Structural axis shifts (RFC-030 / RFC-031) ---
+        // --- Phase 2.5i: Structural ops (RFC-030 / RFC-031 / RFC-034) ---
         //
-        // Drains `queued_axis_shifts` in append order. For each op:
+        // Applies queued axis shifts and range moves in user-call order,
+        // each against the post-previous-op bytes. For an axis shift:
         //   1. Read sheet XML from `save.file_patches` if already mutated,
         //      else from the source ZIP.
         //   2. Read every table part attached to the sheet (via the
         //      ancillary registry's source-side scan).
         //   3. Read every comments/vmlDrawing part attached to the sheet.
-        //   4. Read `xl/workbook.xml` once (cached across ops in this
-        //      flush block) for defined-name shifts.
+        //   4. Read `xl/workbook.xml` for defined-name shifts.
         //   5. Build `wolfxl_structural::SheetXmlInputs` and call
         //      `apply_workbook_shift` with this single op.
-        //   6. Merge the returned `save.file_patches` back into our
-        //      `save.file_patches`.
+        // A range move routes the sheet XML through
+        // `wolfxl_structural::apply_range_move`.
+        //
+        // Cell patches queued after an op are written right before the next
+        // op (or after the last one), so earlier ops never shift them.
         //
         // The empty-queue path is the no-op identity: a workbook with
-        // zero queued shifts produces byte-identical output (the
-        // outer `is_empty()` short-circuit at the top of `do_save`
-        // handles the global no-op case; this block handles the
-        // partial case where some other RFC also queued ops).
-        if !self.queued_axis_shifts.is_empty() {
-            patcher_structural::apply_axis_shifts_phase(self, &mut save.file_patches, &mut zip)?;
-        }
-
-        // --- Phase 2.5j: Range moves (RFC-034) ---
-        //
-        // Drains `queued_range_moves` in append order. Each op reads
-        // the affected sheet XML from `save.file_patches` if already
-        // mutated (e.g. by Phase 2.5i axis shifts), else from the
-        // source ZIP, and routes through
-        // `wolfxl_structural::apply_range_move`. Multi-op sequencing
-        // mirrors Phase 2.5i: each op runs against the post-previous
-        // bytes.
-        if !self.queued_range_moves.is_empty() {
-            patcher_structural::apply_range_moves_phase(self, &mut save.file_patches, &mut zip)?;
+        // zero queued ops produces byte-identical output.
+        if !self.queued_structural_ops.is_empty() {
+            patcher_structural::apply_structural_ops_phase(
+                self,
+                later_cell_batches,
+                &mut save.file_patches,
+                &mut zip,
+            )?;
         }
 
         // --- Phase 2.8: calcChain.xml rebuild (Sprint Θ Pod-C3) ---

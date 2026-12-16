@@ -23,8 +23,7 @@ def iter_rows(
 ) -> Iterator[tuple[Any, ...]]:
     """Iterate worksheet rows with streaming and bulk-read fast paths."""
     workbook = ws._workbook  # noqa: SLF001
-    rust_reader = getattr(workbook, "_rust_reader", None)
-    if rust_reader is not None:
+    if _reader_serves_view(ws):
         from wolfxl._streaming import should_auto_stream, stream_iter_rows, stream_source
 
         if stream_source(workbook) is not None and (
@@ -42,7 +41,7 @@ def iter_rows(
     if _is_unbounded_empty(ws, min_row, max_row, min_col, max_col):
         return iter(())
 
-    if values_only and rust_reader is not None:
+    if values_only and _reader_serves_view(ws):
         return iter_rows_bulk(ws, min_row, max_row, min_col, max_col)
 
     if _can_prefill_cell_values(ws):
@@ -61,6 +60,12 @@ def iter_rows(
     col_max = max_col or ws._bounds_max_col()  # noqa: SLF001
 
     return _iter_materialized_rows(ws, row_min, row_max, col_min, col_max, values_only)
+
+
+def _reader_serves_view(ws: Worksheet) -> bool:
+    from wolfxl._worksheet_structural import reader_serves_view
+
+    return reader_serves_view(ws)
 
 
 def _is_unbounded_empty(
@@ -164,7 +169,7 @@ def iter_cols(
     if _is_unbounded_empty(ws, min_row, max_row, min_col, max_col):
         return
 
-    if values_only and getattr(ws._workbook, "_rust_reader", None) is not None:  # noqa: SLF001
+    if values_only and _reader_serves_view(ws):
         yield from iter_cols_bulk(ws, min_col, max_col, min_row, max_row)
         return
 
@@ -307,6 +312,8 @@ def _can_prefill_cell_values(ws: Worksheet) -> bool:
     if reader is None or not hasattr(reader, "read_sheet_values_plain"):
         return False
     if getattr(workbook, "_read_only", False):
+        return False
+    if not _reader_serves_view(ws):
         return False
     if getattr(workbook, "_data_only", False):
         return True

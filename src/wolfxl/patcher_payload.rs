@@ -20,7 +20,7 @@ pub(crate) fn dict_to_format_spec(d: &Bound<'_, PyDict>) -> PyResult<FormatSpec>
     let underline = extract_bool(d, "underline")?;
     let strikethrough = extract_bool(d, "strikethrough")?;
     let font_name = extract_str(d, "font_name")?;
-    let font_size = extract_u32(d, "font_size")?;
+    let font_size = extract_font_size(d, "font_size")?;
     let font_color = extract_str(d, "font_color")?;
 
     if bold.is_some()
@@ -481,6 +481,25 @@ pub(crate) fn extract_bool(d: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<
 
 pub(crate) fn extract_u32(d: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<u32>> {
     d.get_item(key)?.map(|v| v.extract::<u32>()).transpose()
+}
+
+/// Font size in points, formatted for `<sz val>`. openpyxl stores sizes as
+/// floats (`11.0` after load, `10.5` for half points); Rust's `Display` writes
+/// whole values without a fraction, so `11.0` becomes `"11"` and `10.5` stays.
+fn extract_font_size(d: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<String>> {
+    let Some(v) = d.get_item(key)? else {
+        return Ok(None);
+    };
+    if v.is_none() {
+        return Ok(None);
+    }
+    let size = v.extract::<f64>()?;
+    if !size.is_finite() || size < 0.0 {
+        return Err(PyValueError::new_err(
+            "font_size must be a non-negative finite number",
+        ));
+    }
+    Ok(Some(size.to_string()))
 }
 
 pub(crate) fn extract_f64(d: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<f64>> {

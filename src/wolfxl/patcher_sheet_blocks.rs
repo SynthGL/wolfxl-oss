@@ -936,3 +936,30 @@ pub(super) fn apply_worksheet_xml_patch_phase(
 
     Ok(())
 }
+
+pub(super) fn apply_cell_patches_phase(
+    patcher: &mut XlsxPatcher,
+    sheet_cell_patches: &HashMap<String, Vec<CellPatch>>,
+    file_patches: &mut HashMap<String, Vec<u8>>,
+    zip: &mut ZipArchive<File>,
+) -> PyResult<()> {
+    for (sheet_path, patches) in sheet_cell_patches {
+        let xml = if let Some(bytes) = file_patches.get(sheet_path) {
+            String::from_utf8_lossy(bytes).into_owned()
+        } else if let Some(bytes) = patcher.file_adds.get(sheet_path) {
+            String::from_utf8_lossy(bytes).into_owned()
+        } else {
+            ooxml_util::zip_read_to_string(zip, sheet_path)?
+        };
+        let patched = sheet_patcher::patch_worksheet(&xml, patches)
+            .map_err(|e| PyIOError::new_err(format!("Patch failed: {e}")))?
+            .into_bytes();
+        if patcher.file_adds.contains_key(sheet_path) {
+            patcher.file_adds.insert(sheet_path.clone(), patched);
+        } else {
+            file_patches.insert(sheet_path.clone(), patched);
+        }
+    }
+
+    Ok(())
+}

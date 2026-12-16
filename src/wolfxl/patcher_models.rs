@@ -1,5 +1,10 @@
 //! Pure Rust queue models for the surgical XLSX patcher.
 
+use std::collections::HashMap;
+
+use super::sheet_patcher::CellPatch;
+use super::styles::FormatSpec;
+
 /// Sprint Μ Pod-gamma (RFC-046) — one chart queued for emit on a sheet.
 ///
 /// The chart XML is pre-serialized by the caller; the patcher only routes
@@ -109,4 +114,39 @@ pub struct RangeMove {
     pub d_col: i32,
     /// Whether external formulas pointing into the moved range also re-anchor.
     pub translate: bool,
+}
+
+/// One queued structural op, kept in user-call order so axis shifts and range
+/// moves compose in a single coordinate space.
+#[derive(Debug, Clone)]
+pub enum StructuralOp {
+    AxisShift(AxisShift),
+    RangeMove(RangeMove),
+}
+
+impl StructuralOp {
+    pub fn sheet(&self) -> &str {
+        match self {
+            StructuralOp::AxisShift(op) => &op.sheet,
+            StructuralOp::RangeMove(op) => &op.sheet,
+        }
+    }
+
+    pub fn sheet_mut(&mut self) -> &mut String {
+        match self {
+            StructuralOp::AxisShift(op) => &mut op.sheet,
+            StructuralOp::RangeMove(op) => &mut op.sheet,
+        }
+    }
+}
+
+/// Cell value and format patches queued between two structural ops.
+///
+/// Their coordinates belong to the sheet layout in effect when they were
+/// queued, so the save applies them right before the structural op that
+/// sealed them.
+#[derive(Debug, Clone, Default)]
+pub struct CellPatchEpoch {
+    pub values: HashMap<(String, String), CellPatch>,
+    pub formats: HashMap<(String, String), FormatSpec>,
 }
