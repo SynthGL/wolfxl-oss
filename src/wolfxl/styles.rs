@@ -38,7 +38,7 @@ pub struct FontSpec {
     pub underline: bool,
     pub strikethrough: bool,
     pub name: Option<String>,
-    pub size: Option<u32>,         // stored as integer points (e.g. 11)
+    pub size: Option<String>,      // points as written to <sz val>, e.g. "11" or "10.5"
     pub color_rgb: Option<String>, // "FFRRGGBB"
 }
 
@@ -234,7 +234,7 @@ pub fn font_to_xml(spec: &FontSpec) -> String {
     if spec.strikethrough {
         parts.push("<strike/>".to_string());
     }
-    if let Some(sz) = spec.size {
+    if let Some(sz) = &spec.size {
         parts.push(format!("<sz val=\"{sz}\"/>"));
     }
     if let Some(ref rgb) = spec.color_rgb {
@@ -708,7 +708,7 @@ mod tests {
     fn test_inject_font() {
         let spec = FontSpec {
             bold: true,
-            size: Some(14),
+            size: Some("14".to_string()),
             name: Some("Arial".to_string()),
             ..Default::default()
         };

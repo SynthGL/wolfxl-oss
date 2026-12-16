@@ -143,3 +143,21 @@ def test_modify_mode_format_patch_accepts_float_font_size(tmp_path: Path) -> Non
     assert check.active["A2"].value == "added"
     assert check.active["A2"].font.sz == 11
     check.close()
+
+
+def test_modify_mode_format_patch_keeps_fractional_font_size(tmp_path: Path) -> None:
+    base = tmp_path / "base.xlsx"
+    wb0 = Workbook()
+    wb0.active["A1"] = "style"
+    wb0.save(str(base))
+
+    wb = load_workbook(base)
+    ws = wb.active
+    ws["A2"] = "half point"
+    ws["A2"].font = Font(name="Calibri", size=10.5)
+    out = tmp_path / "modified.xlsx"
+    wb.save(str(out))
+
+    check = openpyxl.load_workbook(out)
+    assert check.active["A2"].font.sz == 10.5
+    check.close()

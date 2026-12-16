@@ -483,7 +483,10 @@ pub(crate) fn extract_u32(d: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<u
     d.get_item(key)?.map(|v| v.extract::<u32>()).transpose()
 }
 
-fn extract_font_size(d: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<u32>> {
+/// Font size in points, formatted for `<sz val>`. openpyxl stores sizes as
+/// floats (`11.0` after load, `10.5` for half points); Rust's `Display` writes
+/// whole values without a fraction, so `11.0` becomes `"11"` and `10.5` stays.
+fn extract_font_size(d: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<String>> {
     let Some(v) = d.get_item(key)? else {
         return Ok(None);
     };
@@ -496,7 +499,7 @@ fn extract_font_size(d: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<u32>> 
             "font_size must be a non-negative finite number",
         ));
     }
-    Ok(Some(size.round() as u32))
+    Ok(Some(size.to_string()))
 }
 
 pub(crate) fn extract_f64(d: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<f64>> {
