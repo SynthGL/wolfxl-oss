@@ -29,14 +29,14 @@ name = "wolfxl"
 path = "src/main.rs"
 
 [dependencies]
-wolfxl-core = { path = "../wolfxl-core", version = "0.9" }
+wolfxl-core = { path = "../wolfxl-core", version = "0.10" }
 wolfxl-reader = { path = "../wolfxl-reader", version = "0.1" }
 wolfxl-formula = { path = "../wolfxl-formula", version = "0.1.1" }
 wolfxl-edit = { path = "../wolfxl-edit", version = "0.1" }
 clap = { version = "4", features = ["derive"] }
 anyhow.workspace = true
 serde_json.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 sha2.workspace = true
 base16ct.workspace = true
 zip.workspace = true

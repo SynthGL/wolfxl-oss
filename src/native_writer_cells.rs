@@ -3,6 +3,7 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString};
+use wolfxl_core::cell::parse_iso_date;
 use wolfxl_writer::model::date::{
     date_to_excel_serial_with_epoch, datetime_to_excel_serial_with_epoch,
 };
@@ -11,7 +12,7 @@ use wolfxl_writer::refs;
 use wolfxl_writer::Workbook;
 
 use crate::native_writer_rich_text::py_runs_to_rust_writer;
-use crate::util::{parse_iso_date, parse_iso_datetime};
+use crate::util::parse_iso_datetime;
 
 const ERROR_CODES: &[&str] = &[
     "#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A",

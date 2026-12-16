@@ -10,7 +10,7 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 import openpyxl
 import pytest
 import wolfxl
-from wolfxl._rust import NativeXlsxBook
+from wolfxl._rust import NativeXlsxBook, StreamingSheetReader
 
 NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -148,3 +148,45 @@ def test_invalid_sst_keeps_load_time_error(tmp_path: Path, source: str, read_onl
     with pytest.raises(OSError, match="^native xlsx open failed: XML reference:") as error:
         wolfxl.load_workbook(src, read_only=read_only)
     assert "unrecognized entity `undefined`" in str(error.value)
+
+
+@pytest.mark.parametrize("read_only", [False, True])
+@pytest.mark.parametrize("tag", ["si", "sstItem"])
+def test_empty_shared_string_keeps_its_slot(tmp_path: Path, read_only: bool, tag: str) -> None:
+    data = _package(
+        sst_xml=(
+            f'<sst xmlns="{NS}"><si><t>first</t></si><{tag}/>'
+            f'<{tag}><r><t>last</t></r><r><t> entry</t></r></{tag}></sst>'
+        )
+    )
+    path = tmp_path / "shared.xlsx"
+    path.write_bytes(data)
+    wb = wolfxl.load_workbook(path, read_only=read_only)
+    try:
+        expected = [("first", "", 42), ("last entry", "first", True)]
+        assert list(wb.active.iter_rows(values_only=True)) == expected
+        assert [tuple(cell.value for cell in row) for row in wb.active.iter_rows()] == expected
+    finally:
+        wb.close()
+
+
+@pytest.mark.parametrize("read_only", [False, True])
+@pytest.mark.parametrize("values_only", [False, True])
+def test_out_of_range_shared_string_is_not_a_blank(read_only: bool, values_only: bool) -> None:
+    data = _package(sst_xml=f'<sst xmlns="{NS}"><si><t>first</t></si><si/></sst>')
+    message = "shared string index 2 out of range for table of length 2"
+    with pytest.raises((OSError, ValueError), match=message):
+        wb = wolfxl.load_workbook(data, read_only=read_only)
+        try:
+            list(wb.active.iter_rows(values_only=values_only))
+        finally:
+            wb.close()
+
+
+def test_standalone_stream_resolves_empty_and_legacy_shared_strings() -> None:
+    data = _package(
+        sst_xml=f'<sst xmlns="{NS}"><si/><sstItem><t>middle</t></sstItem><si><t>last</t></si></sst>'
+    )
+    reader = StreamingSheetReader.open_from_bytes(data, "Data")
+    assert reader.read_next_values() == ("", "middle", 42)
+    assert reader.read_next_values() == ("last", "", True)

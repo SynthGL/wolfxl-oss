@@ -28,6 +28,7 @@ use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::sync::Arc;
 
 use flate2::read::DeflateDecoder;
+use jiff::{civil, SignedDuration, Span};
 use pyo3::exceptions::{PyIOError, PyMemoryError, PyStopIteration, PyValueError};
 use pyo3::ffi;
 use pyo3::prelude::*;
@@ -153,7 +154,7 @@ fn load_sst<R: Read + Seek>(zip: &mut ZipArchive<R>) -> PyResult<Vec<String>> {
             Ok(Event::Start(e)) => {
                 let name = e.local_name();
                 match name.as_ref().as_bytes() {
-                    b"si" => {
+                    b"si" | b"sstItem" => {
                         in_si = true;
                         in_rph = false;
                         current.clear();
@@ -167,10 +168,13 @@ fn load_sst<R: Read + Seek>(zip: &mut ZipArchive<R>) -> PyResult<Vec<String>> {
                     _ => {}
                 }
             }
+            Ok(Event::Empty(e)) if matches!(e.local_name().as_ref(), "si" | "sstItem") => {
+                out.push(String::new());
+            }
             Ok(Event::End(e)) => {
                 let name = e.local_name();
                 match name.as_ref().as_bytes() {
-                    b"si" => {
+                    b"si" | b"sstItem" => {
                         out.push(std::mem::take(&mut current));
                         in_si = false;
                     }
@@ -265,10 +269,13 @@ impl SharedStringTable {
         self.strings.len()
     }
 
-    /// Python `str` of entry `idx`; an index past the table reads as `""`.
+    /// Python `str` of entry `idx`, including legitimate empty entries.
     pub(crate) fn get_py(&self, py: Python<'_>, idx: usize) -> PyResult<PyObjectOwned> {
         let (Some(text), Some(slot)) = (self.strings.get(idx), self.py_strings.get(idx)) else {
-            return str_to_py(py, "");
+            return Err(PyErr::new::<PyValueError, _>(format!(
+                "shared string index {idx} out of range for table of length {}",
+                self.len()
+            )));
         };
         if let Some(cached) = slot.get(py) {
             return Ok(cached.clone_ref(py));
@@ -398,7 +405,13 @@ impl DateStyles {
                 None => Ok(value),
             };
         }
-        let serial: f64 = bound.extract()?;
+        let serial: f64 = match bound.extract() {
+            Ok(serial) => serial,
+            Err(err) if err.is_instance_of::<pyo3::exceptions::PyOverflowError>(py) => {
+                return Ok(value)
+            }
+            Err(err) => return Err(err),
+        };
         Ok(excel_serial_to_py(py, serial, self.mac_epoch)?.unwrap_or(value))
     }
 
@@ -455,33 +468,31 @@ fn excel_serial_to_py(
         return Ok(None);
     }
     let epoch = if mac_epoch {
-        chrono::NaiveDate::from_ymd_opt(1904, 1, 1)
+        civil::date(1904, 1, 1)
     } else {
-        chrono::NaiveDate::from_ymd_opt(1899, 12, 30)
+        civil::date(1899, 12, 30)
     }
-    .expect("valid Excel epoch")
-    .and_hms_opt(0, 0, 0)
-    .expect("valid midnight");
-    let Some(datetime) = chrono::Duration::try_days(day as i64)
-        .and_then(|days| epoch.checked_add_signed(days))
-        .and_then(|date| date.checked_add_signed(chrono::Duration::milliseconds(millis)))
+    .at(0, 0, 0, 0);
+    let Ok(datetime) = Span::new()
+        .try_days(day as i64)
+        .and_then(|days| epoch.checked_add(days))
+        .and_then(|date| date.checked_add(SignedDuration::from_millis(millis)))
     else {
         return Ok(None);
     };
-    use chrono::{Datelike, Timelike};
     if !(1..=9999).contains(&datetime.year()) {
         return Ok(None);
     }
     Ok(Some(
         PyDateTime::new(
             py,
-            datetime.year(),
+            i32::from(datetime.year()),
             datetime.month() as u8,
             datetime.day() as u8,
             datetime.hour() as u8,
             datetime.minute() as u8,
             datetime.second() as u8,
-            datetime.nanosecond() / 1_000,
+            datetime.subsec_nanosecond() as u32 / 1_000,
             None,
         )?
         .into_any()
@@ -2621,14 +2632,9 @@ fn build_cell_object(
             let Some(v) = raw_value else {
                 return Ok((py.None(), "blank"));
             };
-            if let Ok(i) = v.parse::<i64>() {
-                // Excel-stored ints: surface as int when round-trip safe.
-                return Ok((i64_to_py(py, i)?, "n"));
-            }
-            let f: f64 = v
-                .parse()
-                .map_err(|_| PyErr::new::<PyValueError, _>(format!("Bad numeric value: {v:?}")))?;
-            Ok((f64_to_py(py, f)?, "n"))
+            let number = number_text_to_py(py, v.trim().as_bytes())?
+                .ok_or_else(|| PyValueError::new_err(format!("Bad numeric value: {v:?}")))?;
+            Ok((number, "n"))
         }
         _ => {
             let tag = match t_attr {
@@ -2663,7 +2669,7 @@ fn cached_value_to_py(
             let idx: usize = v
                 .trim()
                 .parse()
-                .map_err(|_| PyErr::new::<PyValueError, _>(format!("Bad SST index: {v:?}")))?;
+                .map_err(|_| PyErr::new::<PyValueError, _>("invalid shared string index"))?;
             sst.get_py(py, idx)
         }
         CellTypeAttr::Bool => match v.trim().parse::<i64>() {
@@ -2697,12 +2703,28 @@ fn build_formula_dict(
     Ok(d.into_any().unbind())
 }
 
+/// Let Python parse the original digits, including values outside i64.
+pub(crate) fn integer_text_to_py(py: Python<'_>, text: &str) -> PyResult<PyObjectOwned> {
+    Ok(py.get_type::<PyInt>().call1((text,))?.unbind())
+}
+
 fn number_text_to_py(py: Python<'_>, bytes: &[u8]) -> PyResult<Option<PyObjectOwned>> {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return Ok(None);
     };
     if let Ok(i) = text.parse::<i64>() {
         return Ok(Some(i64_to_py(py, i)?));
+    }
+    // An overflowing integer prefix can also start a decimal or exponent.
+    if text.len() >= 19
+        && text
+            .strip_prefix(['+', '-'])
+            .unwrap_or(text)
+            .as_bytes()
+            .iter()
+            .all(u8::is_ascii_digit)
+    {
+        return Ok(Some(integer_text_to_py(py, text)?));
     }
     if let Ok(f) = text.parse::<f64>() {
         return Ok(Some(f64_to_py(py, f)?));
@@ -3188,7 +3210,7 @@ mod tests {
             "<worksheet><sheetData><row r=\"1\">",
             "<c r=\"A1\" t=\"s\"><v>1</v></c><c r=\"B1\" t=\"s\"><v> 1 </v></c>",
             "<c r=\"C1\" t=\"s\"><f>X1</f><v>1</v></c></row>",
-            "<row r=\"2\"><c r=\"A2\" t=\"s\"><v>1</v></c><c r=\"B2\" t=\"s\"><v>7</v></c></row>",
+            "<row r=\"2\"><c r=\"A2\" t=\"s\"><v>1</v></c><c r=\"B2\" t=\"s\"><v>0</v></c></row>",
             "</sheetData></worksheet>",
         );
         pyo3::Python::initialize();
@@ -3196,10 +3218,8 @@ mod tests {
             let table = Arc::new(SharedStringTable::new(vec!["s0".into(), "x".repeat(4096)]));
             let expected = table.get_py(py, 1).unwrap();
             assert!(expected.bind(py).is(table.get_py(py, 1).unwrap()));
-            assert_eq!(
-                table.get_py(py, 7).unwrap().extract::<String>(py).unwrap(),
-                ""
-            );
+            let error = table.get_py(py, 7).unwrap_err();
+            assert!(error.is_instance_of::<PyValueError>(py));
 
             // Every reader sharing the table, on both values-only paths and
             // the cell path, returns the one cached object for entry 1.
@@ -3255,7 +3275,7 @@ mod tests {
             r#"<row r="2"><c r="A2"><f t="shared" ref="A2:A3" si="0">B2*2</f><v>4</v></c><c r="C2"><f t="shared" si="0"/><v>6</v></c><c r="D2" t="str"><f>"a"&amp;"b"</f><v>ab</v></c></row>"#,
             r#"<row r="3"><c r="A3" t="e"><f>1/0</f><v>#DIV/0!</v></c><c r="B3"><f>X1</f><v/></c><c r="C3"><f></f><v>7</v></c><c r="D3"><v>1&#50;3</v></c></row>"#,
             r#"<row><c><v>8</v></c><c><v>9</v></c>
-  <c r="F4" t="s"><v>99</v></c><c r="G4"><f>A1&#13;
+  <c r="F4" t="s"><v>0</v></c><c r="G4"><f>A1&#13;
 B1</f><v>0</v></c></row>"#,
             r#"<row r="6"/><row r="7"><c r="A7" t="inlineStr"><is><t>inline</t></is></c></row><row r="8"><c r="A8"><v>10</v></c></row>"#,
             r#"<row r="9"><!-- note --><c r="A9"><v>11</v></c></row><row r="10"><c r="B10"><v>bad</v></c></row>"#,
@@ -3265,6 +3285,7 @@ B1</f><v>0</v></c></row>"#,
             r#"<row r="18"><c r="A18" t="inlineStr"><is><t>a</t></is></c><c r="B18" t="inlineStr"><is><r><t>rich</t></r></is></c></row><row r="19"><c r="A19" t="inlineStr"><is><t>a</t><rPh sb="0" eb="1"><t>b</t></rPh></is></c></row>"#,
         ];
         let sheets = [
+            r#"<worksheet><sheetData><row r="4"><c r="F4" t="s"><v>99</v></c></row></sheetData></worksheet>"#.to_string(),
             format!("<worksheet><sheetData>{}</sheetData></worksheet>", rows.join("")),
             format!(
                 "<?xml version=\"1.0\"?>\n<x:worksheet xmlns:x=\"urn:x\"><x:sheetData>{}</x:sheetData></x:worksheet>",

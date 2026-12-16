@@ -402,8 +402,7 @@ impl<'a, S: DataSource> Context<'a, S> {
 
     /// Today's serial in local time, with the time of day for `NOW`.
     pub(super) fn today(&self, with_time: bool) -> Value {
-        use chrono::{Datelike, Timelike};
-        let now = chrono::Local::now().naive_local();
+        let now = jiff::ZonedDateTime::now().datetime();
         let date = month_start(
             i64::from(now.year()),
             i64::from(now.month()),
@@ -413,8 +412,10 @@ impl<'a, S: DataSource> Context<'a, S> {
         if !with_time {
             return Value::Number(date as f64);
         }
-        let seconds = f64::from(now.num_seconds_from_midnight())
-            + f64::from(now.nanosecond().min(999_999_999)) / 1e9;
+        let seconds = now
+            .time()
+            .duration_since(jiff::civil::Time::midnight())
+            .as_secs_f64();
         finite(date as f64 + seconds / 86_400.0)
     }
 }

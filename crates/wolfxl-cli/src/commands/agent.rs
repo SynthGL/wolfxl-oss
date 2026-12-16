@@ -338,9 +338,9 @@ fn display_cell(cell: &Cell) -> String {
                 n.to_string()
             }
         }
-        CellValue::Date(d) => d.format("%Y-%m-%d").to_string(),
-        CellValue::DateTime(dt) => dt.format("%Y-%m-%dT%H:%M:%S").to_string(),
-        CellValue::Time(t) => t.format("%H:%M:%S").to_string(),
+        CellValue::Date(d) => d.strftime("%Y-%m-%d").to_string(),
+        CellValue::DateTime(dt) => dt.strftime("%Y-%m-%dT%H:%M:%S").to_string(),
+        CellValue::Time(t) => t.strftime("%H:%M:%S").to_string(),
         CellValue::Error(e) => format!("ERR:{e}"),
     }
 }

@@ -9,6 +9,7 @@ PyO3 boundary.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from operator import index
 from typing import Any
 
 from wolfxl._compat import _iter_openpyxl_attrs
@@ -24,6 +25,16 @@ _ENUM_FIELDS = {
     "cellComments": _VALID_CELL_COMMENTS,
     "errors": _VALID_ERRORS,
     "pageOrder": _VALID_PAGE_ORDER,
+}
+_INTEGER_FIELDS = {
+    "paperSize",
+    "fitToWidth",
+    "fitToHeight",
+    "scale",
+    "firstPageNumber",
+    "horizontalDpi",
+    "verticalDpi",
+    "copies",
 }
 
 
@@ -139,6 +150,13 @@ class PageSetup:
         # Validate on every assignment, not only at construction, so
         # ``ws.page_setup.orientation = "sideways"`` refuses at the setter
         # instead of reaching the saved package.
+        if name in _INTEGER_FIELDS and value is not None:
+            try:
+                value = int(value) if isinstance(value, str) else index(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{name} must be an integer, got {value!r}") from exc
+            if not 0 <= value <= 0xFFFFFFFF:
+                raise ValueError(f"{name} must be an unsigned 32-bit integer, got {value}")
         _validate_page_setup_field(name, value)
         super().__setattr__(name, value)
 
