@@ -29,8 +29,9 @@ use std::io::{BufReader, Cursor};
 
 use calamine_styles::{Data, Range, Reader, Xls};
 use jiff::civil::Time;
+use wolfxl_core::cell::parse_iso_date;
 
-use crate::util::{a1_to_row_col, cell_blank, cell_with_value, parse_iso_date, parse_iso_datetime};
+use crate::util::{a1_to_row_col, cell_blank, cell_with_value, parse_iso_datetime};
 
 pub use wolfxl_classify::{classify_file_format_bytes, classify_file_format_path, XlsSource};
 // `FileFormat` and `XlsxSource` are re-exported by `wolfxl_classify`

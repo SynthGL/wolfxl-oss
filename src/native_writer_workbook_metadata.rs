@@ -3,6 +3,7 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
+use wolfxl_core::cell::parse_iso_date;
 use wolfxl_writer::model::{DefinedName, DocProperties};
 use wolfxl_writer::parse::workbook_security::{
     emit_file_sharing, emit_workbook_protection, FileSharingSpec, WorkbookProtectionSpec,
@@ -10,7 +11,7 @@ use wolfxl_writer::parse::workbook_security::{
 };
 use wolfxl_writer::Workbook;
 
-use crate::util::{parse_iso_date, parse_iso_datetime};
+use crate::util::parse_iso_datetime;
 
 /// Build a `DefinedName` from a cfg dict, or `None` for a silent no-op.
 pub(crate) fn dict_to_defined_name(

@@ -1,7 +1,7 @@
 use jiff::civil::{Date, Time};
 use jiff::{SignedDuration, Span};
 
-use crate::cell::{parse_iso_datetime, Cell, CellValue};
+use crate::cell::{parse_iso_date, parse_iso_datetime, Cell, CellValue};
 use crate::error::{Error, Result};
 use crate::format::{classify_format, FormatCategory};
 use wolfxl_reader::{
@@ -308,7 +308,7 @@ fn parse_iso_datetime_or_string(s: &str) -> CellValue {
     if let Some(dt) = parse_iso_datetime(s) {
         return CellValue::DateTime(dt);
     }
-    if let Ok(d) = Date::strptime("%Y-%m-%d", s) {
+    if let Some(d) = parse_iso_date(s) {
         return CellValue::Date(d);
     }
     CellValue::String(s.to_string())
@@ -362,12 +362,35 @@ mod tests {
     }
 
     #[test]
-    fn iso_cells_keep_nanoseconds_but_do_not_accept_offsets_or_extended_years() {
+    fn iso_cells_accept_zero_padded_positive_years() {
+        let date = ymd(2000, 1, 1);
+        assert_eq!(
+            parse_iso_datetime_or_string("+002000-01-01"),
+            CellValue::Date(date)
+        );
+        assert_eq!(
+            parse_iso_datetime_or_string("+002000-01-01T12:00:00.1234567899"),
+            CellValue::DateTime(date.at(12, 0, 0, 123_456_789))
+        );
+    }
+
+    #[test]
+    fn iso_cells_keep_nanoseconds_but_reject_offsets_and_invalid_years() {
         assert_eq!(
             parse_iso_datetime_or_string("2024-02-29T01:02:03.1234567899"),
             CellValue::DateTime(ymd(2024, 2, 29).at(1, 2, 3, 123_456_789))
         );
-        for raw in ["2024-02-29T01:02:03+01:00", "+10000-01-01", "-10000-01-01"] {
+        for raw in [
+            "2024-02-29T01:02:03+01:00",
+            "+10000-01-01",
+            "-10000-01-01",
+            "+010000-01-01",
+            "+010000-01-01T12:00:00",
+            "002000-01-01",
+            "+00+2000-01-01",
+            "+00x000-01-01T12:00:00",
+            "+-01-01",
+        ] {
             assert_eq!(
                 parse_iso_datetime_or_string(raw),
                 CellValue::String(raw.into())

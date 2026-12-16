@@ -2,7 +2,8 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use pyo3::IntoPyObject;
 
-use jiff::civil::{Date, DateTime, Time};
+use jiff::civil::{DateTime, Time};
+use wolfxl_core::cell::parse_iso_date;
 
 type PyObject = Py<PyAny>;
 
@@ -54,10 +55,6 @@ pub(crate) fn cell_with_value<'py, V: IntoPyObject<'py>>(
     Ok(d.into())
 }
 
-pub(crate) fn parse_iso_date(s: &str) -> Option<Date> {
-    Date::strptime("%Y-%m-%d", s).ok()
-}
-
 pub(crate) fn parse_iso_datetime(s: &str) -> Option<DateTime> {
     if let Some(dt) = wolfxl_core::cell::parse_iso_datetime(s.trim_end_matches('Z')) {
         return Some(dt);
@@ -94,6 +91,17 @@ pub(crate) fn parse_iso_datetime(s: &str) -> Option<DateTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expanded_years_work_for_naive_timestamps_but_not_rfc3339_offsets() {
+        let expected = jiff::civil::date(2000, 1, 1).at(12, 0, 0, 0);
+        assert_eq!(
+            parse_iso_datetime("+002000-01-01T12:00:00Z"),
+            Some(expected)
+        );
+        assert_eq!(parse_iso_datetime("+002000-01-01T12:00:00+01:00"), None);
+        assert_eq!(parse_iso_datetime("+010000-01-01T12:00:00Z"), None);
+    }
 
     #[test]
     fn aware_dates_preserve_wall_time_and_fraction() {

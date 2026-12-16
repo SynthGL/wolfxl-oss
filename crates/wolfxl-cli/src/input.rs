@@ -380,7 +380,7 @@ pub(crate) fn iso_serial(text: &str) -> Option<f64> {
         let leap = text.split('.').next()?.ends_with(":60");
         return Some(date_serial(moment.date())? + day_fraction(moment.time(), leap));
     }
-    date_serial(Date::strptime("%Y-%m-%d", text).ok()?)
+    date_serial(wolfxl_core::cell::parse_iso_date(text)?)
 }
 
 /// Whole-day serial of a date, or `None` outside Excel's range. Serial 1 is
@@ -636,6 +636,10 @@ mod tests {
 
         assert_eq!(iso_serial("2000-01-01"), Some(36_526.0));
         assert_eq!(iso_serial("2000-01-01T12:00:00"), Some(36_526.5));
+        assert_eq!(iso_serial("+002000-01-01"), Some(36_526.0));
+        assert_eq!(iso_serial("+002000-01-01T12:00:00"), Some(36_526.5));
+        assert_eq!(iso_serial("+010000-01-01"), None);
+        assert_eq!(iso_serial("+00+2000-01-01T12:00:00"), None);
         assert_eq!(
             iso_serial("2000-01-01T00:00:00.5"),
             Some(36_526.0 + 0.5 / 86_400.0)
