@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Read large integer literals in XLSX cells and cached formula results
+  without rounding through a floating-point number in Python (`wolfxl`
+  and `wolfxl-reader`, #134). Decimal and exponent forms remain floats.
+
 ### Changed
 
 - Breaking change in `wolfxl-core` 0.10.0: `CellValue::Date`, `CellValue::DateTime`
