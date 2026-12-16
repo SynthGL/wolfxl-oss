@@ -773,7 +773,7 @@ impl NativeXlsxBook {
             )));
         }
         if !self.sheet_cache.contains_key(sheet) {
-            let data = self.book.worksheet(sheet).map_err(|e| {
+            let data = self.book.worksheet_with_integer_text(sheet).map_err(|e| {
                 PyErr::new::<PyIOError, _>(format!("native sheet read failed: {e}"))
             })?;
             // A parsed worksheet implies a loaded table; link it before any
