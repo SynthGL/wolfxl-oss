@@ -12,8 +12,8 @@ use quick_xml::Reader as XmlReader;
 
 /// Parse `xl/sharedStrings.xml` into an ordered `Vec<String>`.
 ///
-/// Each `<si>` element becomes one entry.  Plain text lives in `<si><t>`;
-/// rich-text runs live in `<si><r><t>`.  Rich-text runs are concatenated.
+/// Each `<si>` or legacy `<sstItem>` occupies one slot, even when empty.
+/// Plain text lives in `<t>`; rich-text runs in `<r><t>` are concatenated.
 /// Phonetic runs (`<rPh>`) annotate the base text and are excluded.
 pub fn parse_shared_strings(xml: &str) -> Vec<String> {
     let mut reader = XmlReader::from_str(xml);
