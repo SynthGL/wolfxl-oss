@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Breaking change in `wolfxl-core` 0.10.0: `CellValue::Date`, `CellValue::DateTime`
+  and `CellValue::Time` now hold `jiff::civil::Date`, `DateTime` and `Time`.
+
+### Security
+
+- Replaced the unmaintained `chrono` dependency with `jiff` (RUSTSEC-2026-0543).
+
 ## 2.0.38 - 2026-11-11
 
 ### Fixed

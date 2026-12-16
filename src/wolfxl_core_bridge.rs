@@ -42,7 +42,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyBool, PyDate, PyDateTime, PyDict, PyFloat, PyInt, PyList, PyTime};
 
-use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
+use jiff::civil::{Date, DateTime, Time};
 
 use wolfxl_core::{
     classify_format as core_classify_format, classify_sheet as core_classify_sheet,
@@ -118,36 +118,42 @@ fn py_to_cell(obj: &Bound<'_, PyAny>) -> PyResult<Cell> {
     })
 }
 
-fn naive_date_from_py(d: &Bound<'_, PyDate>) -> PyResult<NaiveDate> {
+fn naive_date_from_py(d: &Bound<'_, PyAny>) -> PyResult<Date> {
     let year: i32 = d.getattr("year")?.extract()?;
     let month: u32 = d.getattr("month")?.extract()?;
     let day: u32 = d.getattr("day")?.extract()?;
-    NaiveDate::from_ymd_opt(year, month, day)
-        .ok_or_else(|| PyValueError::new_err(format!("invalid date: {year}-{month}-{day}")))
+    let invalid = || PyValueError::new_err(format!("invalid date: {year}-{month}-{day}"));
+    Date::new(
+        year.try_into().map_err(|_| invalid())?,
+        month.try_into().map_err(|_| invalid())?,
+        day.try_into().map_err(|_| invalid())?,
+    )
+    .map_err(|_| invalid())
 }
 
-fn naive_time_from_py(t: &Bound<'_, PyTime>) -> PyResult<NaiveTime> {
+fn naive_time_from_py(t: &Bound<'_, PyAny>) -> PyResult<Time> {
     let hour: u32 = t.getattr("hour")?.extract()?;
     let minute: u32 = t.getattr("minute")?.extract()?;
     let second: u32 = t.getattr("second")?.extract()?;
     let micro: u32 = t.getattr("microsecond")?.extract()?;
-    NaiveTime::from_hms_micro_opt(hour, minute, second, micro)
-        .ok_or_else(|| PyValueError::new_err(format!("invalid time: {hour}:{minute}:{second}")))
+    let invalid = || PyValueError::new_err(format!("invalid time: {hour}:{minute}:{second}"));
+    if micro >= 1_000_000 {
+        return Err(invalid());
+    }
+    Time::new(
+        hour.try_into().map_err(|_| invalid())?,
+        minute.try_into().map_err(|_| invalid())?,
+        second.try_into().map_err(|_| invalid())?,
+        (micro * 1_000) as i32,
+    )
+    .map_err(|_| invalid())
 }
 
-fn naive_datetime_from_py(dt: &Bound<'_, PyDateTime>) -> PyResult<NaiveDateTime> {
-    let year: i32 = dt.getattr("year")?.extract()?;
-    let month: u32 = dt.getattr("month")?.extract()?;
-    let day: u32 = dt.getattr("day")?.extract()?;
-    let hour: u32 = dt.getattr("hour")?.extract()?;
-    let minute: u32 = dt.getattr("minute")?.extract()?;
-    let second: u32 = dt.getattr("second")?.extract()?;
-    let micro: u32 = dt.getattr("microsecond")?.extract()?;
-    let d = NaiveDate::from_ymd_opt(year, month, day)
-        .ok_or_else(|| PyValueError::new_err(format!("invalid date: {year}-{month}-{day}")))?;
-    let t = NaiveTime::from_hms_micro_opt(hour, minute, second, micro)
-        .ok_or_else(|| PyValueError::new_err(format!("invalid time: {hour}:{minute}:{second}")))?;
-    Ok(NaiveDateTime::new(d, t))
+fn naive_datetime_from_py(dt: &Bound<'_, PyDateTime>) -> PyResult<DateTime> {
+    Ok(DateTime::from_parts(
+        naive_date_from_py(dt)?,
+        naive_time_from_py(dt)?,
+    ))
 }
 
 /// Convert Python `List[List[Any]]` into a `wolfxl_core::Sheet`. The

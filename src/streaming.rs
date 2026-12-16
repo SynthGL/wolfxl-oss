@@ -28,6 +28,7 @@ use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::sync::Arc;
 
 use flate2::read::DeflateDecoder;
+use jiff::{civil, SignedDuration, Span};
 use pyo3::exceptions::{PyIOError, PyMemoryError, PyStopIteration, PyValueError};
 use pyo3::ffi;
 use pyo3::prelude::*;
@@ -461,33 +462,31 @@ fn excel_serial_to_py(
         return Ok(None);
     }
     let epoch = if mac_epoch {
-        chrono::NaiveDate::from_ymd_opt(1904, 1, 1)
+        civil::date(1904, 1, 1)
     } else {
-        chrono::NaiveDate::from_ymd_opt(1899, 12, 30)
+        civil::date(1899, 12, 30)
     }
-    .expect("valid Excel epoch")
-    .and_hms_opt(0, 0, 0)
-    .expect("valid midnight");
-    let Some(datetime) = chrono::Duration::try_days(day as i64)
-        .and_then(|days| epoch.checked_add_signed(days))
-        .and_then(|date| date.checked_add_signed(chrono::Duration::milliseconds(millis)))
+    .at(0, 0, 0, 0);
+    let Ok(datetime) = Span::new()
+        .try_days(day as i64)
+        .and_then(|days| epoch.checked_add(days))
+        .and_then(|date| date.checked_add(SignedDuration::from_millis(millis)))
     else {
         return Ok(None);
     };
-    use chrono::{Datelike, Timelike};
     if !(1..=9999).contains(&datetime.year()) {
         return Ok(None);
     }
     Ok(Some(
         PyDateTime::new(
             py,
-            datetime.year(),
+            i32::from(datetime.year()),
             datetime.month() as u8,
             datetime.day() as u8,
             datetime.hour() as u8,
             datetime.minute() as u8,
             datetime.second() as u8,
-            datetime.nanosecond() / 1_000,
+            datetime.subsec_nanosecond() as u32 / 1_000,
             None,
         )?
         .into_any()

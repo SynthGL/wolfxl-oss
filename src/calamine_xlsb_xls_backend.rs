@@ -28,9 +28,10 @@ use std::fs::File;
 use std::io::{BufReader, Cursor};
 
 use calamine_styles::{Data, Range, Reader, Xls};
-use chrono::NaiveTime;
+use jiff::civil::Time;
+use wolfxl_core::cell::parse_iso_date;
 
-use crate::util::{a1_to_row_col, cell_blank, cell_with_value, parse_iso_date, parse_iso_datetime};
+use crate::util::{a1_to_row_col, cell_blank, cell_with_value, parse_iso_datetime};
 
 pub use wolfxl_classify::{classify_file_format_bytes, classify_file_format_path, XlsSource};
 // `FileFormat` and `XlsxSource` are re-exported by `wolfxl_classify`
@@ -67,11 +68,10 @@ fn data_to_py(py: Python<'_>, value: &Data) -> PyResult<PyObject> {
         Data::Bool(b) => cell_with_value(py, "boolean", *b),
         Data::DateTime(dt) => {
             if let Some(ndt) = dt.as_datetime() {
-                let midnight = NaiveTime::from_hms_opt(0, 0, 0).unwrap();
-                if ndt.time() == midnight {
-                    cell_with_value(py, "date", ndt.date().format("%Y-%m-%d").to_string())
+                if ndt.time() == Time::midnight() {
+                    cell_with_value(py, "date", ndt.date().strftime("%Y-%m-%d").to_string())
                 } else {
-                    cell_with_value(py, "datetime", ndt.format("%Y-%m-%dT%H:%M:%S").to_string())
+                    cell_with_value(py, "datetime", ndt.strftime("%Y-%m-%dT%H:%M:%S").to_string())
                 }
             } else {
                 cell_with_value(py, "number", dt.as_f64())
@@ -80,13 +80,12 @@ fn data_to_py(py: Python<'_>, value: &Data) -> PyResult<PyObject> {
         Data::DateTimeIso(s) => {
             let raw = s.trim_end_matches('Z');
             if let Some(d) = parse_iso_date(raw) {
-                cell_with_value(py, "date", d.format("%Y-%m-%d").to_string())
+                cell_with_value(py, "date", d.strftime("%Y-%m-%d").to_string())
             } else if let Some(ndt) = parse_iso_datetime(raw) {
-                let midnight = NaiveTime::from_hms_opt(0, 0, 0).unwrap();
-                if ndt.time() == midnight {
-                    cell_with_value(py, "date", ndt.date().format("%Y-%m-%d").to_string())
+                if ndt.time() == Time::midnight() {
+                    cell_with_value(py, "date", ndt.date().strftime("%Y-%m-%d").to_string())
                 } else {
-                    cell_with_value(py, "datetime", ndt.format("%Y-%m-%dT%H:%M:%S").to_string())
+                    cell_with_value(py, "datetime", ndt.strftime("%Y-%m-%dT%H:%M:%S").to_string())
                 }
             } else {
                 cell_with_value(py, "datetime", s.clone())
