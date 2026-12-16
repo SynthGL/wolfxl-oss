@@ -18,6 +18,9 @@
 
 - Breaking change in `wolfxl-core` 0.10.0: `CellValue::Date`, `CellValue::DateTime`
   and `CellValue::Time` now hold `jiff::civil::Date`, `DateTime` and `Time`.
+- Report fingerprints for the installed `wolfxl` extension and benchmark
+  harness, declared build settings, and both requested and populated column
+  counts for plain rows in the openpyxl comparison (#131).
 
 ### Security
 

@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import sys
 from pathlib import Path
+
+import pytest
 
 from wolfxl import _rust
 
@@ -9,6 +13,7 @@ from benchmarks.benchmark_openpyxl_vs_wolfxl import (
     build_openpyxl_formula,
     build_openpyxl_styled_phased,
     build_wolfxl_styled_phased,
+    main,
     memory_comparison_rows,
     metadata,
     operation_comparison_rows,
@@ -27,6 +32,56 @@ def test_metadata_identifies_installed_binary_and_harness_without_paths() -> Non
         with path.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         assert report[key] == {"sha256": digest, "bytes": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+
+
+@pytest.mark.parametrize(
+    ("large_args", "large_cols", "large_populated"),
+    [
+        (["--large-cols", "7"], 7, 5),
+        (["--large-cols", "3"], 3, 3),
+        (["--no-large"], None, None),
+    ],
+)
+def test_json_reports_build_and_plain_column_widths(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    large_args: list[str],
+    large_cols: int | None,
+    large_populated: int | None,
+) -> None:
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "benchmark_openpyxl_vs_wolfxl.py",
+            "--output-dir", str(tmp_path),
+            "--prefix", "report",
+            "--build-mode", "release",
+            "--build-reuse", "reused",
+            "--case", "read_values_plain,large_read_values_plain",
+            "--rows", "1",
+            "--cols", "6",
+            "--rounds", "1",
+            "--large-rows", "2",
+            "--large-rounds", "1",
+            "--no-memory",
+            *large_args,
+        ],
+    )
+    main()
+
+    payload = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
+    parameters = payload["parameters"]
+    assert parameters["build_mode"] == "release"
+    assert parameters["build_reuse"] == "reused"
+    assert parameters["cols"] == 6
+    assert parameters["populated_plain_columns"] == 5
+    assert parameters["large_cols"] == large_cols
+    assert parameters["large_populated_plain_columns"] == large_populated
+    expected_widths = {("read_values_plain", 6)}
+    if large_cols is not None:
+        expected_widths.add(("large_read_values_plain", large_cols))
+    assert {(row["case"], row["cols"]) for row in payload["results"]} == expected_widths
 
 
 def test_selected_cases_accepts_repeated_and_comma_separated_values() -> None:
