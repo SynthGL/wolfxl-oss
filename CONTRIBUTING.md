@@ -52,8 +52,16 @@ Signed-off-by: Your Name <your-email@example.com>
 
 to the commit message. The name and email must identify a real point of
 contact; anonymous or pseudonymous sign-offs that cannot be reached are not
-accepted. Pull requests containing commits without a valid `Signed-off-by`
-line will not be merged.
+accepted.
+
+If a pull request has commits without a valid `Signed-off-by` line, a
+maintainer may sign off the squashed merge commit instead. That sign-off
+certifies, under clause (b) of the certificate, that the contribution was
+received under the project's MIT license, as content pushed to a licensed
+repository is under
+[GitHub's Terms of Service, section D.6](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service#6-contributions-under-repository-license).
+The merge commit credits you with a `Co-authored-by` trailer. Signing your own
+commits is still the faster route to a merge.
 
 ## Development setup
 
