@@ -386,9 +386,16 @@ pub fn inject_into_section(xml: &str, section_tag: &str, new_element: &str) -> (
         open_end + close_offset
     };
 
-    let existing_count = extract_count_attr(open_tag_str).unwrap_or(0);
-    let new_count = existing_count + 1;
-    let new_index = existing_count; // 0-based index of the appended element
+    let actual_count = if self_closing {
+        0
+    } else {
+        count_section_children(&xml[open_end + 1..close_pos])
+    };
+    // Some producers leave a stale `count` attribute (e.g. cellXfs count="73"
+    // while 74 <xf> children exist). Appending after the real children must use
+    // the actual child count as the new 0-based index, not the attribute.
+    let new_count = actual_count + 1;
+    let new_index = actual_count;
 
     // Build new opening tag with updated count
     let updated_open = update_count_attr(open_tag_str, new_count);
@@ -416,12 +423,67 @@ pub fn inject_into_section(xml: &str, section_tag: &str, new_element: &str) -> (
     (result, new_index)
 }
 
-fn extract_count_attr(tag: &str) -> Option<u32> {
-    // Simple regex-free extraction of count="N" from an opening tag string
-    let needle = "count=\"";
-    let start = tag.find(needle)? + needle.len();
-    let end = tag[start..].find('"')? + start;
-    tag[start..end].parse().ok()
+fn count_section_children(fragment: &str) -> u32 {
+    // Count top-level child elements in a styles.xml section body. Nested
+    // children (e.g. <alignment/> inside <xf>) are not counted.
+    let bytes = fragment.as_bytes();
+    let mut count = 0u32;
+    let mut depth = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        let rest = &fragment[i..];
+        if let Some(after) = rest.strip_prefix("<!--") {
+            let Some(off) = after.find("-->") else { break };
+            i += 4 + off + 3;
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix("<![CDATA[") {
+            let Some(off) = after.find("]]>") else { break };
+            i += 9 + off + 3;
+            continue;
+        }
+        if rest.starts_with("<?") || rest.starts_with("<!") {
+            let Some(off) = rest.find('>') else { break };
+            i += off + 1;
+            continue;
+        }
+        let mut j = i + 1;
+        let mut quote = 0u8;
+        while j < bytes.len() {
+            let b = bytes[j];
+            if quote != 0 {
+                if b == quote {
+                    quote = 0;
+                }
+            } else if b == b'"' || b == b'\'' {
+                quote = b;
+            } else if b == b'>' {
+                break;
+            }
+            j += 1;
+        }
+        if j >= bytes.len() {
+            break;
+        }
+        let tag = &fragment[i + 1..j];
+        if tag.starts_with('/') {
+            depth = depth.saturating_sub(1);
+        } else {
+            let self_closing = tag.trim_end().ends_with('/');
+            if depth == 0 {
+                count += 1;
+            }
+            if !self_closing {
+                depth += 1;
+            }
+        }
+        i = j + 1;
+    }
+    count
 }
 
 fn update_count_attr(tag: &str, new_count: u32) -> String {
@@ -732,5 +794,24 @@ mod tests {
         assert!(xf.contains("applyAlignment=\"1\""));
         assert!(xf.contains("horizontal=\"center\""));
         assert!(xf.contains("wrapText=\"1\""));
+    }
+
+    #[test]
+    fn test_apply_format_spec_uses_actual_cellxfs_children_when_count_is_stale() {
+        let styles = r#"<styleSheet>
+<fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>
+<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
+<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+<cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/><xf numFmtId="0" fontId="0" fillId="0" borderId="0" applyAlignment="1"><alignment horizontal="center"/></xf></cellXfs>
+</styleSheet>"#;
+        let spec = FormatSpec {
+            number_format: Some("yyyy-mm-dd".to_string()),
+            ..Default::default()
+        };
+        let (updated, xf_idx) = apply_format_spec(styles, &spec);
+        assert_eq!(xf_idx, 2);
+        assert!(updated.contains("<cellXfs count=\"3\">"));
+        assert!(updated.contains("<numFmt numFmtId=\"164\" formatCode=\"yyyy-mm-dd\"/>"));
+        assert!(updated.contains("numFmtId=\"164\" fontId=\"0\" fillId=\"0\" borderId=\"0\" applyNumberFormat=\"1\""));
     }
 }
