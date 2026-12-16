@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import openpyxl
 import pytest
 
 from wolfxl import Workbook
@@ -27,6 +28,42 @@ class TestPageSetupDefaults:
 
 
 class TestPageSetupValidation:
+    def test_integer_strings_reach_the_saved_sheet_as_numbers(self, tmp_path):
+        book = Workbook()
+        setup = book.active.page_setup
+        setup.paper_size = "9"
+        setup.fit_to_width = "1"
+        setup.fitToHeight = "0"
+        setup.scale = "75"
+        path = tmp_path / "print.xlsx"
+        book.save(path)
+        book.close()
+        saved = openpyxl.load_workbook(path)
+        try:
+            printed = saved.active.page_setup
+            assert (printed.paperSize, printed.scale) == (9, 75)
+            assert (printed.fitToWidth, printed.fitToHeight) == (1, 0)
+        finally:
+            saved.close()
+
+    @pytest.mark.parametrize(
+        "field, invalid",
+        [
+            ("scale", "401"),
+            ("copies", -1),
+            ("firstPageNumber", 2**32),
+            ("horizontalDpi", "96px"),
+            ("verticalDpi", 72.5),
+        ],
+    )
+    def test_invalid_number_keeps_previous_setting(self, field, invalid):
+        setup = PageSetup(**{field: "100"})
+        with pytest.raises(ValueError, match=field):
+            setattr(setup, field, invalid)
+        assert getattr(setup, field) == 100
+        setattr(setup, field, None)
+        assert getattr(setup, field) is None
+
     def test_invalid_orientation_raises(self):
         with pytest.raises(ValueError, match="orientation"):
             PageSetup(orientation="sideways")

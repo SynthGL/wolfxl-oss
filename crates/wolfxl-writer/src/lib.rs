@@ -338,7 +338,8 @@ fn package_emit_ops<W: std::io::Write + std::io::Seek>(
     const FAST_SAVE_DEFLATE_LEVEL: i64 = 1;
 
     let mut writer = ZipWriter::new(dest);
-    let epoch_override = crate::zip::test_epoch_override().and_then(epoch_to_zip_datetime);
+    let epoch_override =
+        crate::zip::test_epoch_override().and_then(crate::zip::epoch_to_zip_datetime);
 
     let zip_to_io = |e: ::zip::result::ZipError| std::io::Error::other(e.to_string());
 
@@ -397,34 +398,4 @@ fn package_emit_ops<W: std::io::Write + std::io::Seek>(
     }
     writer.finish().map_err(zip_to_io)?;
     Ok(())
-}
-
-/// Mirror of `zip::epoch_to_zip_datetime`. Kept private to this module so
-/// the dispatch loop has access without exposing the zip-module helper.
-fn epoch_to_zip_datetime(epoch_secs: i64) -> Option<::zip::DateTime> {
-    let dt = chrono::DateTime::<chrono::Utc>::from_timestamp(epoch_secs, 0)?;
-    let year: u16 = dt
-        .naive_utc()
-        .date()
-        .format("%Y")
-        .to_string()
-        .parse()
-        .ok()?;
-    if year < 1980 {
-        return ::zip::DateTime::from_date_and_time(1980, 1, 1, 0, 0, 0).ok();
-    }
-    if year > 2107 {
-        return ::zip::DateTime::from_date_and_time(2107, 12, 31, 23, 59, 58).ok();
-    }
-    use chrono::{Datelike, Timelike};
-    let naive = dt.naive_utc();
-    ::zip::DateTime::from_date_and_time(
-        naive.year() as u16,
-        naive.month() as u8,
-        naive.day() as u8,
-        naive.hour() as u8,
-        naive.minute() as u8,
-        naive.second() as u8,
-    )
-    .ok()
 }

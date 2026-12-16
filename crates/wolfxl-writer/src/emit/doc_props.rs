@@ -42,18 +42,28 @@ fn xml_text_escape(s: &str) -> String {
 /// Current timestamp in ISO-8601 UTC form (`2024-01-01T00:00:00Z`).
 ///
 /// Honors `WOLFXL_TEST_EPOCH` for deterministic output.
-fn current_timestamp_iso8601() -> String {
-    if let Some(secs) = crate::zip::test_epoch_override() {
-        if let Some(dt) = chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0) {
-            return dt.format("%Y-%m-%dT%H:%M:%SZ").to_string();
-        }
+pub fn current_timestamp_iso8601() -> String {
+    if let Some(dt) = crate::zip::test_epoch_override().and_then(utc_from_epoch) {
+        return format_naive(&dt);
     }
-    chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+    jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%SZ")
+        .to_string()
 }
 
-/// Format a `NaiveDateTime` in ISO-8601 UTC (always treated as UTC).
-fn format_naive(dt: &chrono::NaiveDateTime) -> String {
-    dt.format("%Y-%m-%dT%H:%M:%SZ").to_string()
+fn utc_from_epoch(seconds: i64) -> Option<jiff::civil::DateTime> {
+    // Timestamp reserves room for all zone offsets. UTC document properties
+    // must also support the final hours of 9999-12-31.
+    jiff::civil::date(1970, 1, 1)
+        .at(0, 0, 0, 0)
+        .checked_add(jiff::SignedDuration::from_secs(seconds))
+        .ok()
+        .filter(|dt| dt.year() >= 1)
+}
+
+/// Format a civil datetime as ISO-8601 UTC (always treated as UTC).
+fn format_naive(dt: &jiff::civil::DateTime) -> String {
+    dt.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
 /// Emit a `<tag>value</tag>` child, text-escaping `value`. Callers omit
@@ -287,20 +297,10 @@ mod tests {
 
     #[test]
     fn core_uses_explicit_created_and_modified() {
-        use chrono::NaiveDate;
+        use jiff::civil::date;
         let mut wb = Workbook::new();
-        wb.doc_props.created = Some(
-            NaiveDate::from_ymd_opt(2024, 1, 2)
-                .unwrap()
-                .and_hms_opt(3, 4, 5)
-                .unwrap(),
-        );
-        wb.doc_props.modified = Some(
-            NaiveDate::from_ymd_opt(2024, 6, 7)
-                .unwrap()
-                .and_hms_opt(8, 9, 10)
-                .unwrap(),
-        );
+        wb.doc_props.created = Some(date(2024, 1, 2).at(3, 4, 5, 0));
+        wb.doc_props.modified = Some(date(2024, 6, 7).at(8, 9, 10, 0));
         let text = String::from_utf8(emit_core(&wb)).unwrap();
         assert!(text.contains(
             "<dcterms:created xsi:type=\"dcterms:W3CDTF\">2024-01-02T03:04:05Z</dcterms:created>"
@@ -350,6 +350,15 @@ mod tests {
     fn current_timestamp_honors_test_epoch() {
         let _g = crate::test_utils::EpochGuard::set("0");
         assert_eq!(current_timestamp_iso8601(), "1970-01-01T00:00:00Z");
+    }
+
+    #[test]
+    fn document_epoch_accepts_the_last_second_of_year_9999() {
+        let last = utc_from_epoch(253_402_300_799).unwrap();
+        assert_eq!(format_naive(&last), "9999-12-31T23:59:59Z");
+        assert!(utc_from_epoch(253_402_300_800).is_none());
+        assert!(utc_from_epoch(-62_135_596_801).is_none());
+        assert!(utc_from_epoch(i64::MIN).is_none());
     }
 
     #[test]

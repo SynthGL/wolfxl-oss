@@ -257,11 +257,11 @@ fn read_range(path: &Path, sheet: Option<&str>, range: &str) -> Result<Value> {
                         CellValue::Int(number) => json!(number),
                         CellValue::Float(number) => json!(number),
                         CellValue::Bool(boolean) => json!(boolean),
-                        CellValue::Date(date) => json!(date.format("%Y-%m-%d").to_string()),
+                        CellValue::Date(date) => json!(date.strftime("%Y-%m-%d").to_string()),
                         CellValue::DateTime(datetime) => {
-                            json!(datetime.format("%Y-%m-%dT%H:%M:%S").to_string())
+                            json!(datetime.strftime("%Y-%m-%dT%H:%M:%S").to_string())
                         }
-                        CellValue::Time(time) => json!(time.format("%H:%M:%S").to_string()),
+                        CellValue::Time(time) => json!(time.strftime("%H:%M:%S").to_string()),
                     };
             }
         }
