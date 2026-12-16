@@ -30,6 +30,7 @@ def set_hyperlink(cell: Any, value: Any) -> None:
     coord = cell.coordinate
     if value is None:
         ws._pending_hyperlinks[coord] = None
+        _record_annotation_edit(ws, "_pending_hyperlink_ops", coord, None)
         return
 
     if isinstance(value, str):
@@ -41,6 +42,7 @@ def set_hyperlink(cell: Any, value: Any) -> None:
 
     value.ref = coord
     ws._pending_hyperlinks[coord] = value
+    _record_annotation_edit(ws, "_pending_hyperlink_ops", coord, value)
     if cell.value is None:
         display_value = value.target or value.location or value.display
         if display_value is not None:
@@ -74,6 +76,7 @@ def set_comment(cell: Any, value: Any) -> None:
         if current is not None and getattr(current, "parent", None) is cell:
             current.unbind()
         ws._pending_comments[coord] = None
+        _record_annotation_edit(ws, "_pending_comment_ops", coord, None)
         cell._comment = None
         return
 
@@ -84,4 +87,12 @@ def set_comment(cell: Any, value: Any) -> None:
         value = copy(value)
     value.bind(cell)
     ws._pending_comments[coord] = value
+    _record_annotation_edit(ws, "_pending_comment_ops", coord, value)
     cell._comment = value
+
+
+def _record_annotation_edit(ws: Any, attr: str, coord: str, value: Any) -> None:
+    """Record a modify-mode edit in its current structural coordinate space."""
+    if ws._workbook._rust_patcher is None:
+        return
+    getattr(ws, attr).append((len(ws._structural_log), coord, value))

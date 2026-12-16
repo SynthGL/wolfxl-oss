@@ -42,6 +42,7 @@ def insert_rows(ws: Worksheet, idx: int, amount: int = 1) -> None:
         _shift_in_memory_cells(ws, axis="row", idx=idx, amount=amount)
         return
     ws._workbook._pending_axis_shifts.append((ws.title, "row", idx, amount))  # noqa: SLF001
+    ws._structural_log.append(("axis", "row", idx, amount))  # noqa: SLF001
 
 
 def delete_rows(ws: Worksheet, idx: int, amount: int = 1) -> None:
@@ -58,6 +59,7 @@ def delete_rows(ws: Worksheet, idx: int, amount: int = 1) -> None:
         _shift_in_memory_cells(ws, axis="row", idx=idx, amount=-amount)
         return
     ws._workbook._pending_axis_shifts.append((ws.title, "row", idx, -amount))  # noqa: SLF001
+    ws._structural_log.append(("axis", "row", idx, -amount))  # noqa: SLF001
 
 
 def insert_cols(ws: Worksheet, idx: int | str, amount: int = 1) -> None:
@@ -73,6 +75,7 @@ def insert_cols(ws: Worksheet, idx: int | str, amount: int = 1) -> None:
         _shift_in_memory_cells(ws, axis="col", idx=col_idx, amount=amount)
         return
     ws._workbook._pending_axis_shifts.append((ws.title, "col", col_idx, amount))  # noqa: SLF001
+    ws._structural_log.append(("axis", "col", col_idx, amount))  # noqa: SLF001
 
 
 def delete_cols(ws: Worksheet, idx: int | str, amount: int = 1) -> None:
@@ -88,6 +91,7 @@ def delete_cols(ws: Worksheet, idx: int | str, amount: int = 1) -> None:
         _shift_in_memory_cells(ws, axis="col", idx=col_idx, amount=-amount)
         return
     ws._workbook._pending_axis_shifts.append((ws.title, "col", col_idx, -amount))  # noqa: SLF001
+    ws._structural_log.append(("axis", "col", col_idx, -amount))  # noqa: SLF001
 
 
 def move_range(
@@ -164,6 +168,17 @@ def move_range(
             int(rows),
             int(cols),
             bool(translate),
+        )
+    )
+    ws._structural_log.append(  # noqa: SLF001
+        (
+            "move",
+            int(min_col),
+            int(min_row),
+            int(max_col),
+            int(max_row),
+            int(rows),
+            int(cols),
         )
     )
     if range_obj is not None and hasattr(range_obj, "shift"):

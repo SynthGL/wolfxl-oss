@@ -12,14 +12,16 @@ def flush_pending_hyperlinks_to_patcher(wb: Any) -> None:
         return
     for ws in wb._sheets.values():  # noqa: SLF001
         pending = ws._pending_hyperlinks  # noqa: SLF001
-        if not pending:
+        ops = ws._pending_hyperlink_ops  # noqa: SLF001
+        if not pending and not ops:
             continue
-        for coord, hl in pending.items():
+        for coord, hl in _final_annotation_edits(ws, ops, pending):
             if hl is None:
                 patcher.queue_hyperlink_delete(ws.title, coord)
                 continue
             patcher.queue_hyperlink(ws.title, coord, _hyperlink_payload(hl))
         pending.clear()
+        ops.clear()
 
 
 def _hyperlink_payload(hyperlink: Any) -> dict[str, Any]:
@@ -160,14 +162,16 @@ def flush_pending_comments_to_patcher(wb: Any) -> None:
         return
     for ws in wb._sheets.values():  # noqa: SLF001
         pending = ws._pending_comments  # noqa: SLF001
-        if not pending:
+        ops = ws._pending_comment_ops  # noqa: SLF001
+        if not pending and not ops:
             continue
-        for coord, comment in pending.items():
+        for coord, comment in _final_annotation_edits(ws, ops, pending):
             if comment is None:
                 patcher.queue_comment_delete(ws.title, coord)
                 continue
             patcher.queue_comment(ws.title, coord, _comment_payload(comment))
         pending.clear()
+        ops.clear()
 
 
 def _comment_payload(comment: Any) -> dict[str, Any]:
@@ -181,6 +185,57 @@ def _comment_payload(comment: Any) -> dict[str, Any]:
     if getattr(comment, "height", None) is not None:
         payload["height_pt"] = float(comment.height)
     return payload
+
+
+def _final_annotation_edits(
+    ws: Any,
+    ops: list[tuple[int, str, Any]],
+    pending: dict[str, Any],
+) -> list[tuple[str, Any]]:
+    """Map modify-mode annotation edits through later structural operations."""
+    if not ops:
+        return list(pending.items())
+
+    from wolfxl._utils import a1_to_rowcol, rowcol_to_a1
+
+    structural_log = ws._structural_log  # noqa: SLF001
+    final: dict[str, Any] = {}
+    for structural_index, coord, value in ops:
+        row, col = a1_to_rowcol(coord)
+        transformed: tuple[int, int] | None = (row, col)
+        for entry in structural_log[structural_index:]:
+            transformed = _transform_annotation_coordinate(transformed, entry)
+            if transformed is None:
+                break
+        if transformed is not None:
+            final[rowcol_to_a1(*transformed)] = value
+    return list(final.items())
+
+
+def _transform_annotation_coordinate(
+    coordinate: tuple[int, int],
+    entry: tuple[Any, ...],
+) -> tuple[int, int] | None:
+    """Apply one structural operation to an annotation coordinate."""
+    row, col = coordinate
+    if entry[0] == "axis":
+        _, axis, idx, amount = entry
+        current = row if axis == "row" else col
+        if current >= idx:
+            if amount < 0 and current <= idx - amount - 1:
+                return None
+            current += amount
+        return (current, col) if axis == "row" else (row, current)
+
+    _, min_col, min_row, max_col, max_row, rows, cols = entry
+    if min_row <= row <= max_row and min_col <= col <= max_col:
+        return row + rows, col + cols
+    if (
+        min_row + rows <= row <= max_row + rows
+        and min_col + cols <= col <= max_col + cols
+    ):
+        return None
+    return row, col
 
 
 def flush_pending_threaded_comments_to_patcher(wb: Any) -> None:

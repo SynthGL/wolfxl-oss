@@ -79,6 +79,7 @@ def initialize_worksheet_state(
     ws._charts_cache: list[Any] | None = None  # noqa: SLF001
 
     ws._pending_comments: dict[str, Any] = {}  # noqa: SLF001
+    ws._pending_comment_ops: list[tuple[int, str, Any]] = []  # noqa: SLF001
     # Sheet-scoped names added through ``ws.defined_names``; their
     # ``localSheetId`` is assigned from the sheet position at save time.
     ws._pending_defined_names: dict[str, Any] = {}  # noqa: SLF001
@@ -89,6 +90,11 @@ def initialize_worksheet_state(
     # ``ThreadedComment``; replies are reachable via ``.replies``.
     ws._pending_threaded_comments: dict[str, Any] = {}  # noqa: SLF001
     ws._pending_hyperlinks: dict[str, Any] = {}  # noqa: SLF001
+    ws._pending_hyperlink_ops: list[tuple[int, str, Any]] = []  # noqa: SLF001
+    # Modify-mode structural operations in user-call order. Annotation edits
+    # retain the log length at assignment time so save can map them through
+    # only the later operations.
+    ws._structural_log: list[tuple[Any, ...]] = []  # noqa: SLF001
     ws._pending_rich_text: dict[tuple[int, int], Any] = {}  # noqa: SLF001
     ws._pending_array_formulas: dict[  # noqa: SLF001
         tuple[int, int], tuple[str, dict[str, Any]]

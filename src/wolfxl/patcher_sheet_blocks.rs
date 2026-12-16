@@ -10,8 +10,8 @@ use zip::ZipArchive;
 use crate::ooxml_util;
 
 use super::patcher_workbook::{
-    load_or_empty_rels, minimal_styles_xml, parse_n_from_part_path, patched_or_source_part_bytes,
-    sheet_rels_path_for,
+    current_part_bytes, load_or_empty_rels, minimal_styles_xml, parse_n_from_part_path,
+    patched_or_source_part_bytes, sheet_rels_path_for,
 };
 use super::{
     autofilter, autofilter_helpers, comments, content_types, hyperlinks, sheet_patcher, tables,
@@ -110,6 +110,7 @@ pub(super) fn apply_conditional_formatting_phase(
 pub(super) fn apply_hyperlinks_phase(
     patcher: &mut XlsxPatcher,
     local_blocks: &mut HashMap<String, Vec<SheetBlock>>,
+    file_patches: &HashMap<String, Vec<u8>>,
     zip: &mut ZipArchive<File>,
 ) -> PyResult<()> {
     let sheet_order_local: Vec<String> = patcher.sheet_order.clone();
@@ -130,15 +131,24 @@ pub(super) fn apply_hyperlinks_phase(
                 PyIOError::new_err(format!("ancillary populate for '{sheet_name}': {e}"))
             })?;
         if !patcher.rels_patches.contains_key(&rels_path) {
-            let graph = load_or_empty_rels(zip, &rels_path)?;
+            let graph = if let Some(bytes) = patcher.file_adds.get(&rels_path) {
+                RelsGraph::parse(bytes)
+                    .map_err(|e| PyIOError::new_err(format!("rels parse for '{rels_path}': {e}")))?
+            } else if let Some(bytes) = file_patches.get(&rels_path) {
+                RelsGraph::parse(bytes)
+                    .map_err(|e| PyIOError::new_err(format!("rels parse for '{rels_path}': {e}")))?
+            } else {
+                load_or_empty_rels(zip, &rels_path)?
+            };
             patcher.rels_patches.insert(rels_path.clone(), graph);
         }
+        let xml = current_part_bytes(file_patches, &patcher.file_adds, zip, &sheet_path)
+            .ok_or_else(|| PyIOError::new_err(format!("sheet part '{sheet_path}' is missing")))?;
         let rels = patcher
             .rels_patches
             .get_mut(&rels_path)
             .expect("just inserted above");
-        let xml = ooxml_util::zip_read_to_string(zip, &sheet_path)?;
-        let existing = hyperlinks::extract_hyperlinks(xml.as_bytes(), rels);
+        let existing = hyperlinks::extract_hyperlinks(&xml, rels);
         let had_existing = !existing.is_empty();
         let (block_bytes, _deleted_rids) = hyperlinks::build_hyperlinks_block(existing, &ops, rels);
 
@@ -538,6 +548,7 @@ fn synthesize_legacy_placeholders_into_queue(
 pub(super) fn apply_comments_phase(
     patcher: &mut XlsxPatcher,
     local_blocks: &mut HashMap<String, Vec<SheetBlock>>,
+    file_patches: &HashMap<String, Vec<u8>>,
     zip: &mut ZipArchive<File>,
     part_id_allocator: &mut PartIdAllocator,
 ) -> PyResult<(HashMap<String, Vec<u8>>, HashSet<String>)> {
@@ -583,20 +594,26 @@ pub(super) fn apply_comments_phase(
             (ancillary.comments_part, ancillary.vml_drawing_part)
         };
         if !patcher.rels_patches.contains_key(&rels_path) {
-            let graph = load_or_empty_rels(zip, &rels_path)?;
+            let graph = if let Some(bytes) = patcher.file_adds.get(&rels_path) {
+                RelsGraph::parse(bytes)
+                    .map_err(|e| PyIOError::new_err(format!("rels parse for '{rels_path}': {e}")))?
+            } else if let Some(bytes) = file_patches.get(&rels_path) {
+                RelsGraph::parse(bytes)
+                    .map_err(|e| PyIOError::new_err(format!("rels parse for '{rels_path}': {e}")))?
+            } else {
+                load_or_empty_rels(zip, &rels_path)?
+            };
             patcher.rels_patches.insert(rels_path.clone(), graph);
         }
 
-        let existing_comments_xml: Option<Vec<u8>> = match &existing_comments_path {
-            Some(path) => Some(ooxml_util::zip_read_to_string(zip, path)?.into_bytes()),
-            None => None,
-        };
-        let existing_vml_xml: Option<Vec<u8>> = match &existing_vml_path {
-            Some(path) => Some(ooxml_util::zip_read_to_string(zip, path)?.into_bytes()),
-            None => None,
-        };
-        let sheet_xml = ooxml_util::zip_read_to_string(zip, &sheet_path)?;
-
+        let existing_comments_xml: Option<Vec<u8>> = existing_comments_path
+            .as_ref()
+            .and_then(|path| current_part_bytes(file_patches, &patcher.file_adds, zip, path));
+        let existing_vml_xml: Option<Vec<u8>> = existing_vml_path
+            .as_ref()
+            .and_then(|path| current_part_bytes(file_patches, &patcher.file_adds, zip, path));
+        let sheet_xml = current_part_bytes(file_patches, &patcher.file_adds, zip, &sheet_path)
+            .ok_or_else(|| PyIOError::new_err(format!("sheet part '{sheet_path}' is missing")))?;
         let comments_n = match &existing_comments_path {
             Some(path) => parse_n_from_part_path(path, "xl/comments", ".xml")
                 .unwrap_or_else(|| part_id_allocator.alloc_comments()),
@@ -616,7 +633,7 @@ pub(super) fn apply_comments_phase(
             existing_comments_xml.as_deref(),
             existing_vml_xml.as_deref(),
             &ops,
-            sheet_xml.as_bytes(),
+            &sheet_xml,
             rels,
             &mut comment_authors,
             comments_n,

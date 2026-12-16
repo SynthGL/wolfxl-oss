@@ -2339,32 +2339,8 @@ impl XlsxPatcher {
             &mut zip,
         )?;
 
-        // --- Phase 2.5e: Hyperlinks (RFC-022) ---
-        //
-        // Per-sheet flush. For each sheet with queued hyperlink ops:
-        //   1. Lazy-populate the ancillary registry so we know which
-        //      rIds in the sheet's rels are hyperlinks (vs tables /
-        //      comments / vmlDrawings).
-        //   2. Get-or-load the rels graph into `rels_patches`. Phase 3's
-        //      rels-serialization loop picks up the mutated graph.
-        //   3. Read the source sheet XML, extract any existing
-        //      `<hyperlinks>` block (resolving rIds → URLs via the rels
-        //      graph), and merge with the queued ops.
-        //   4. Push a `SheetBlock::Hyperlinks` (slot 19) into
-        //      `save.local_blocks` so Phase 3's merge_blocks call inserts it.
-        //
-        // No `ContentTypeOp`s are emitted here — the worksheet content
-        // type is already declared in every source ZIP, and external
-        // hyperlinks live in the sheet's rels (which Phase 3 already
-        // serializes). An empty `block_bytes` (all hyperlinks deleted
-        // and the source had a block) is signaled to the merger by
-        // pushing `SheetBlock::Hyperlinks(Vec::new())` — it drops the
-        // existing block with no replacement.
-        //
-        // Cloning `sheet_order` into a local Vec sidesteps the
-        // immutable-borrow-on-self-while-mutating-self.{ancillary,
-        // rels_patches} conflict (same trick as Phase 2.5d).
-        patcher_sheet_blocks::apply_hyperlinks_phase(self, &mut save.local_blocks, &mut zip)?;
+        // Hyperlink edits are deferred until after structural operations.
+        // Their coordinates have already been mapped into final sheet space.
 
         // --- Phase 2.5f: Tables (RFC-024) ---
         //
@@ -2408,34 +2384,7 @@ impl XlsxPatcher {
             &save.cloned_table_names,
         )?;
 
-        // --- Phase 2.5g: Comments + VML drawings (RFC-023) ---
-        //
-        // Per-sheet flush. For each sheet with queued comment ops:
-        //   1. Lazy-populate the ancillary registry to learn the
-        //      sheet's existing comments part path / VML part path
-        //      (if any).
-        //   2. Get-or-load the rels graph into `rels_patches`.
-        //   3. Read the existing commentsN.xml + vmlDrawingN.vml (if
-        //      any), merge in the queued ops, re-emit fresh bytes.
-        //   4. Choose a workbook-wide unique `comments_n` / `vml_n`
-        //      for sheets gaining their first comments part.
-        //   5. Push a `SheetBlock::LegacyDrawing` (slot 31) into
-        //      `save.local_blocks` so the merger injects it (deletes the
-        //      tag if the rel was removed and the sheet had one).
-        //   6. Route comment/vml part bytes:
-        //      - if `merged.is_empty()` and no preserved VML shapes
-        //        → schedule deletion via `file_deletes`.
-        //      - otherwise patch (existing) or add (new) the bytes.
-        //   7. Emit `[Content_Types].xml` ops (Override for the
-        //      comments part; Default for the vml extension).
-        //
-        // Workbook-scope author table (`comment_authors`) lives on
-        // the stack so all sheets share dedup. New `comments<N>.xml`
-        // and `vmlDrawing<N>.vml` suffixes come from the shared
-        // `save.part_id_allocator` (RFC-035 §5.2) — already pre-seeded by
-        // a single pass over the source ZIP listing earlier in
-        // Phase 2.5, so this loop only needs to populate the
-        // ancillary registry for path-lookup purposes.
+        // Legacy comment edits are deferred until after structural operations.
         // --- Phase 2.5g0: Threaded comments + person list (RFC-068 G08). ---
         //
         // Runs BEFORE the legacy comments phase so it can synthesize
@@ -2447,14 +2396,6 @@ impl XlsxPatcher {
         let (threaded_file_writes, threaded_file_deletes) =
             patcher_sheet_blocks::apply_threaded_comments_phase(
                 self,
-                &mut zip,
-                &mut save.part_id_allocator,
-            )?;
-
-        let (comments_file_writes, comments_file_deletes) =
-            patcher_sheet_blocks::apply_comments_phase(
-                self,
-                &mut save.local_blocks,
                 &mut zip,
                 &mut save.part_id_allocator,
             )?;
@@ -2715,31 +2656,6 @@ impl XlsxPatcher {
             &mut zip,
         )?;
 
-        // Serialize any mutated `*.rels` graphs. Routing depends on whether
-        // the path already exists in the source ZIP:
-        //   - present → `save.file_patches` replaces it in place (RFC-020 precedent)
-        //   - absent  → `file_adds` appends a brand-new entry (RFC-013)
-        // The "absent" branch is the common case for RFC-022 on a clean
-        // file that had zero hyperlinks before.
-        patcher_workbook::serialize_rels_patches_phase(self, &mut save.file_patches, &mut zip)?;
-
-        // --- Phase 2.5c: Content-types aggregation (RFC-013) ---
-        //
-        // Cross-sheet collection of `ContentTypeOp`s; one parse + serialize
-        // of `[Content_Types].xml` regardless of how many sheets contribute.
-        // Iteration follows `sheet_order` (source-document order) so the
-        // resulting Override sequence is deterministic when multiple sheets
-        // each push ops.
-        //
-        // No live producer in the current slice — `queued_content_type_ops`
-        // is always empty, so this loop short-circuits at the
-        // `is_empty()` guard. RFC-022 (Hyperlinks via new
-        // `xl/worksheets/_rels/sheetN.xml.rels` parts), RFC-023 (Comments
-        // via new `xl/comments<N>.xml` Overrides + a vml `Default`),
-        // and RFC-024 (Tables via new `xl/tables/tableN.xml` Overrides)
-        // will be the first volume producers.
-        patcher_workbook::apply_content_types_phase(self, &mut save.file_patches, &mut zip)?;
-
         // --- Phase 2.5d: Document properties (RFC-020) ---
         //
         // Full rewrite of `docProps/core.xml` + `docProps/app.xml` when
@@ -2756,22 +2672,6 @@ impl XlsxPatcher {
         // patcher's `sheet_order` in so app.xml's `<TitlesOfParts>`
         // matches the workbook's tab order.
         patcher_workbook::apply_document_properties_phase(self, &mut save.file_patches, &mut zip)?;
-
-        // Route RFC-023 comments/vml + RFC-068 threaded-comments/persons
-        // part bytes into the right primitive (in-place patch vs. new
-        // add) and delete dropped parts. Done after Phase 2.5d so we
-        // already know which paths exist in the source ZIP.
-        let mut combined_writes = comments_file_writes;
-        combined_writes.extend(threaded_file_writes);
-        let mut combined_deletes = comments_file_deletes;
-        combined_deletes.extend(threaded_file_deletes);
-        patcher_workbook::route_part_writes_and_deletes_phase(
-            self,
-            &mut save.file_patches,
-            &mut zip,
-            combined_writes,
-            combined_deletes,
-        );
 
         // --- Phase 2.5i: Structural axis shifts (RFC-030 / RFC-031) ---
         //
@@ -2809,6 +2709,48 @@ impl XlsxPatcher {
         if !self.queued_range_moves.is_empty() {
             patcher_structural::apply_range_moves_phase(self, &mut save.file_patches, &mut zip)?;
         }
+
+        // Apply queued cell annotations only after every structural operation.
+        // Python has already mapped each edit through the operations that came
+        // after its setter call, so these final-coordinate blocks must not be
+        // shifted again.
+        let mut annotation_blocks: HashMap<String, Vec<SheetBlock>> = HashMap::new();
+        patcher_sheet_blocks::apply_hyperlinks_phase(
+            self,
+            &mut annotation_blocks,
+            &save.file_patches,
+            &mut zip,
+        )?;
+        let (comments_file_writes, comments_file_deletes) =
+            patcher_sheet_blocks::apply_comments_phase(
+                self,
+                &mut annotation_blocks,
+                &save.file_patches,
+                &mut zip,
+                &mut save.part_id_allocator,
+            )?;
+        patcher_sheet_blocks::apply_worksheet_xml_patch_phase(
+            self,
+            &HashMap::new(),
+            &annotation_blocks,
+            &HashMap::new(),
+            &mut save.file_patches,
+            &mut zip,
+        )?;
+
+        let mut combined_writes = comments_file_writes;
+        combined_writes.extend(threaded_file_writes);
+        let mut combined_deletes = comments_file_deletes;
+        combined_deletes.extend(threaded_file_deletes);
+        patcher_workbook::route_part_writes_and_deletes_phase(
+            self,
+            &mut save.file_patches,
+            &mut zip,
+            combined_writes,
+            combined_deletes,
+        );
+        patcher_workbook::serialize_rels_patches_phase(self, &mut save.file_patches, &mut zip)?;
+        patcher_workbook::apply_content_types_phase(self, &mut save.file_patches, &mut zip)?;
 
         // --- Phase 2.8: calcChain.xml rebuild (Sprint Θ Pod-C3) ---
         //
