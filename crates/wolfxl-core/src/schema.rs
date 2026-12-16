@@ -220,9 +220,9 @@ fn render_for_uniqueness(cell: &Cell) -> String {
         CellValue::Bool(b) => b.to_string(),
         CellValue::Int(n) => n.to_string(),
         CellValue::Float(n) => format!("{n}"),
-        CellValue::Date(d) => d.format("%Y-%m-%d").to_string(),
-        CellValue::DateTime(dt) => dt.format("%Y-%m-%d %H:%M:%S").to_string(),
-        CellValue::Time(t) => t.format("%H:%M:%S").to_string(),
+        CellValue::Date(d) => d.strftime("%Y-%m-%d").to_string(),
+        CellValue::DateTime(dt) => dt.strftime("%Y-%m-%d %H:%M:%S").to_string(),
+        CellValue::Time(t) => t.strftime("%H:%M:%S").to_string(),
         CellValue::Error(e) => format!("ERROR: {e}"),
     }
 }

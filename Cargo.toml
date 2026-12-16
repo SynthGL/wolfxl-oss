@@ -19,7 +19,7 @@ crc32fast = "1.5"
 quick-xml = "0.42"
 # Already built for quick-xml; the streaming row scanner uses it directly.
 memchr = "2.7"
-chrono = "0.4"
+jiff = "1.1"
 anyhow = "1.0.103"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -51,8 +51,8 @@ flate2.workspace = true
 crc32fast.workspace = true
 quick-xml.workspace = true
 memchr.workspace = true
-chrono.workspace = true
-wolfxl-core = { path = "crates/wolfxl-core", version = "0.9" }
+jiff.workspace = true
+wolfxl-core = { path = "crates/wolfxl-core", version = "0.10" }
 wolfxl-writer = { path = "crates/wolfxl-writer", version = "0.1" }
 wolfxl-rels = { path = "crates/wolfxl-rels", version = "0.1" }
 wolfxl-reader = { path = "crates/wolfxl-reader", version = "0.1" }

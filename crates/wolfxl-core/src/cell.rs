@@ -1,4 +1,16 @@
-use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
+use jiff::civil::{Date, DateTime, Time};
+
+/// Parse a timezone-free ISO cell timestamp, discarding fractional digits
+/// beyond nanoseconds. A timezone suffix is not part of this cell format.
+pub fn parse_iso_datetime(text: &str) -> Option<DateTime> {
+    let mut input = text;
+    if let Some((_, fraction)) = text.split_once('.') {
+        if fraction.len() > 9 && fraction.bytes().all(|b| b.is_ascii_digit()) {
+            input = &text[..text.len() - fraction.len() + 9];
+        }
+    }
+    DateTime::strptime("%Y-%m-%dT%H:%M:%S%.f", input).ok()
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum CellValue {
@@ -7,9 +19,9 @@ pub enum CellValue {
     Int(i64),
     Float(f64),
     Bool(bool),
-    Date(NaiveDate),
-    DateTime(NaiveDateTime),
-    Time(NaiveTime),
+    Date(Date),
+    DateTime(DateTime),
+    Time(Time),
     Error(String),
 }
 

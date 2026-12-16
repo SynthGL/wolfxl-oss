@@ -24,8 +24,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Context, Result};
-use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use clap::ValueEnum;
+use jiff::civil::{Date, Time};
 use wolfxl_core::{Cell, CellValue, Sheet, SourceFormat, Workbook};
 use wolfxl_reader::{
     Cell as RawCell, CellValue as RawValue, NativeOdsBook, NativeXlsBook, NativeXlsbBook,
@@ -374,32 +374,32 @@ impl RawBook {
 /// stored as text (ODS date values, OOXML `t="d"` cells), or `None` for other
 /// text and for dates outside Excel's 1900-01-01 through 9999-12-31 range.
 pub(crate) fn iso_serial(text: &str) -> Option<f64> {
-    let moment = NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f")
-        .or_else(|_| NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S"))
-        .or_else(|_| {
-            NaiveDate::parse_from_str(text, "%Y-%m-%d").map(|date| date.and_time(NaiveTime::MIN))
-        })
-        .ok()?;
-    Some(date_serial(moment.date())? + day_fraction(moment.time()))
+    if let Some(moment) = wolfxl_core::cell::parse_iso_datetime(text) {
+        // Civil clocks constrain leap seconds to :59. The serial still
+        // includes that extra second, including any fractional part.
+        let leap = text.split('.').next()?.ends_with(":60");
+        return Some(date_serial(moment.date())? + day_fraction(moment.time(), leap));
+    }
+    date_serial(Date::strptime("%Y-%m-%d", text).ok()?)
 }
 
 /// Whole-day serial of a date, or `None` outside Excel's range. Serial 1 is
 /// 1900-01-01, and serials from 61 on count the nonexistent 1900-02-29 that
 /// Excel keeps as serial 60.
-fn date_serial(date: NaiveDate) -> Option<f64> {
-    let first = NaiveDate::from_ymd_opt(1900, 1, 1)?;
-    let last = NaiveDate::from_ymd_opt(9999, 12, 31)?;
-    if date < first || date > last {
+fn date_serial(date: Date) -> Option<f64> {
+    let first = Date::constant(1900, 1, 1);
+    if date < first {
         return None;
     }
-    let days = date.signed_duration_since(first).num_days() + 1;
+    let days = date.duration_since(first).as_secs() / 86_400 + 1;
     Some((if days >= 60 { days + 1 } else { days }) as f64)
 }
 
 /// Fraction of a day elapsed at `time`, fractional seconds included.
-fn day_fraction(time: NaiveTime) -> f64 {
-    let seconds = f64::from(time.num_seconds_from_midnight());
-    let fraction = f64::from(time.nanosecond()) / 1_000_000_000.0;
+fn day_fraction(time: Time, leap: bool) -> f64 {
+    let seconds = time.duration_since(Time::midnight()).as_secs() as f64;
+    let nanos = time.subsec_nanosecond() + i32::from(leap) * 1_000_000_000;
+    let fraction = f64::from(nanos) / 1_000_000_000.0;
     (seconds + fraction) / 86_400.0
 }
 
@@ -626,7 +626,7 @@ mod tests {
 
     #[test]
     fn iso_dates_become_1900_system_serials_inside_excels_range() {
-        let date = |year, month, day| NaiveDate::from_ymd_opt(year, month, day).unwrap();
+        use jiff::civil::date;
         assert_eq!(date_serial(date(1900, 1, 1)), Some(1.0));
         assert_eq!(date_serial(date(1900, 2, 28)), Some(59.0));
         assert_eq!(date_serial(date(1900, 3, 1)), Some(61.0));
@@ -640,6 +640,8 @@ mod tests {
             iso_serial("2000-01-01T00:00:00.5"),
             Some(36_526.0 + 0.5 / 86_400.0)
         );
+        assert_eq!(iso_serial("2000-01-01T23:59:60"), Some(36_527.0));
+        assert_eq!(iso_serial("+10000-01-01T00:00:00"), None);
         assert_eq!(iso_serial("1899-12-31T12:00:00"), None);
         assert_eq!(iso_serial("PT12H30M00S"), None);
         assert_eq!(iso_serial("total"), None);

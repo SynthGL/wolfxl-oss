@@ -1,6 +1,6 @@
 [package]
 name = "wolfxl-core"
-version = "0.9.0"
+version = "0.10.0"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -10,7 +10,7 @@ keywords = ["xlsx", "excel", "spreadsheet", "xls", "csv"]
 categories = ["parser-implementations", "command-line-utilities"]
 
 [dependencies]
-chrono.workspace = true
+jiff.workspace = true
 quick-xml.workspace = true
 zip.workspace = true
 wolfxl-reader = { path = "../wolfxl-reader", version = "0.1" }

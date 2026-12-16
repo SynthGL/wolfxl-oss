@@ -436,9 +436,9 @@ fn display_cell(cell: &Cell, group_ints: bool) -> String {
             }
         }
         CellValue::Float(n) => trim_float(*n),
-        CellValue::Date(d) => d.format("%Y-%m-%d").to_string(),
-        CellValue::DateTime(dt) => dt.format("%Y-%m-%d %H:%M:%S").to_string(),
-        CellValue::Time(t) => t.format("%H:%M:%S").to_string(),
+        CellValue::Date(d) => d.strftime("%Y-%m-%d").to_string(),
+        CellValue::DateTime(dt) => dt.strftime("%Y-%m-%d %H:%M:%S").to_string(),
+        CellValue::Time(t) => t.strftime("%H:%M:%S").to_string(),
         // Prefix Excel error sentinels with "ERROR: " so a `#REF!` cell is
         // visually distinct from a literal string `"#REF!"` in the output.
         CellValue::Error(e) => format!("ERROR: {e}"),
@@ -467,9 +467,9 @@ fn json_cell(cell: &Cell) -> Value {
         CellValue::Float(n) => serde_json::Number::from_f64(*n)
             .map(Value::Number)
             .unwrap_or(Value::Null),
-        CellValue::Date(d) => Value::String(d.format("%Y-%m-%d").to_string()),
-        CellValue::DateTime(dt) => Value::String(dt.format("%Y-%m-%dT%H:%M:%S").to_string()),
-        CellValue::Time(t) => Value::String(t.format("%H:%M:%S").to_string()),
+        CellValue::Date(d) => Value::String(d.strftime("%Y-%m-%d").to_string()),
+        CellValue::DateTime(dt) => Value::String(dt.strftime("%Y-%m-%dT%H:%M:%S").to_string()),
+        CellValue::Time(t) => Value::String(t.strftime("%H:%M:%S").to_string()),
         CellValue::Error(e) => Value::String(e.clone()),
     }
 }

@@ -75,7 +75,7 @@ pub struct Worksheet {
     /// Threaded comments (RFC-068 / G08). Flat OOXML-shaped list — replies
     /// are siblings of their parent linked via [`ThreadedComment::parent_id`].
     /// Order is the on-disk emit order: top-level first, then replies in
-    /// chronological order. Empty by default.
+    /// insertion order. Empty by default.
     pub threaded_comments: Vec<ThreadedComment>,
 
     /// Conditional formatting blocks. Order is preserved (Excel honors

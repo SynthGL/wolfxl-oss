@@ -102,10 +102,9 @@ pub(crate) fn dict_to_doc_properties(props: &Bound<'_, PyDict>) -> PyResult<DocP
         .get_item("contentStatus")?
         .and_then(|v| v.extract().ok());
 
-    let created: Option<chrono::NaiveDateTime> = props.get_item("created")?.and_then(|v| {
+    let created = props.get_item("created")?.and_then(|v| {
         v.extract::<String>().ok().and_then(|s| {
-            parse_iso_datetime(&s)
-                .or_else(|| parse_iso_date(&s).and_then(|d| d.and_hms_opt(0, 0, 0)))
+            parse_iso_datetime(&s).or_else(|| parse_iso_date(&s).map(|d| d.at(0, 0, 0, 0)))
         })
     });
 
