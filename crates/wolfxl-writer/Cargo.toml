@@ -7,7 +7,7 @@ repository.workspace = true
 description = "Native xlsx writer for wolfxl — pure-Rust OOXML emitter + ZIP packager, no rust_xlsxwriter dependency."
 
 [dependencies]
-chrono.workspace = true
+jiff.workspace = true
 indexmap.workspace = true
 quick-xml.workspace = true
 tempfile.workspace = true

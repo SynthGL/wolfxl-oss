@@ -12,8 +12,8 @@ use quick_xml::Reader as XmlReader;
 
 /// Parse `xl/sharedStrings.xml` into an ordered `Vec<String>`.
 ///
-/// Each `<si>` element becomes one entry.  Plain text lives in `<si><t>`;
-/// rich-text runs live in `<si><r><t>`.  Rich-text runs are concatenated.
+/// Each `<si>` or legacy `<sstItem>` occupies one slot, even when empty.
+/// Plain text lives in `<t>`; rich-text runs in `<r><t>` are concatenated.
 /// Phonetic runs (`<rPh>`) annotate the base text and are excluded.
 pub fn parse_shared_strings(xml: &str) -> Vec<String> {
     let mut reader = XmlReader::from_str(xml);
@@ -41,7 +41,7 @@ pub fn parse_shared_strings(xml: &str) -> Vec<String> {
         match event {
             Ok(Event::Start(e)) => {
                 let tag = e.local_name();
-                if tag.as_ref() == "si" {
+                if matches!(tag.as_ref(), "si" | "sstItem") {
                     current = Some(String::new());
                     in_rph = false;
                 } else if tag.as_ref() == "rPh" {
@@ -50,9 +50,12 @@ pub fn parse_shared_strings(xml: &str) -> Vec<String> {
                     in_t = true;
                 }
             }
+            Ok(Event::Empty(e)) if matches!(e.local_name().as_ref(), "si" | "sstItem") => {
+                strings.push(String::new());
+            }
             Ok(Event::End(e)) => {
                 let tag = e.local_name();
-                if tag.as_ref() == "si" {
+                if matches!(tag.as_ref(), "si" | "sstItem") {
                     strings.push(current.take().unwrap_or_default());
                 } else if tag.as_ref() == "t" {
                     in_t = false;
@@ -152,6 +155,12 @@ mod tests {
 </sst>"#;
         let result = parse_shared_strings(xml);
         assert_eq!(result, vec!["", "After empty"]);
+    }
+
+    #[test]
+    fn empty_and_legacy_items_keep_their_indices() {
+        let xml = "<sst><si/><sstItem><t>middle</t></sstItem><sstItem/><si><t>last</t></si></sst>";
+        assert_eq!(parse_shared_strings(xml), ["", "middle", "", "last"]);
     }
 
     #[test]

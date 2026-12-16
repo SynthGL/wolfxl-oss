@@ -119,24 +119,19 @@ pub fn test_epoch_override() -> Option<i64> {
 /// 1970-01-01 which is below that range, so we clamp to the minimum
 /// representable ZIP datetime (1980-01-01 00:00:00) for values earlier
 /// than 1980. Values after 2107 get clamped to the maximum.
-fn epoch_to_zip_datetime(epoch_secs: i64) -> Option<ZipDateTime> {
-    let dt = chrono::DateTime::<chrono::Utc>::from_timestamp(epoch_secs, 0)?;
-    // Clamp to the ZIP-representable range [1980-01-01, 2107-12-31].
-    let year: u16 = dt
-        .naive_utc()
-        .date()
-        .format("%Y")
-        .to_string()
-        .parse()
-        .ok()?;
-    if year < 1980 {
+pub(super) fn epoch_to_zip_datetime(epoch_secs: i64) -> Option<ZipDateTime> {
+    // Preserve the writer's unsigned 16-bit year check (0000 through
+    // 65535) before clamping, including epochs outside the civil range.
+    if !(-62_167_219_200..2_005_949_145_600).contains(&epoch_secs) {
+        return None;
+    }
+    if epoch_secs < 315_532_800 {
         return ZipDateTime::from_date_and_time(1980, 1, 1, 0, 0, 0).ok();
     }
-    if year > 2107 {
+    if epoch_secs >= 4_354_819_200 {
         return ZipDateTime::from_date_and_time(2107, 12, 31, 23, 59, 58).ok();
     }
-    use chrono::{Datelike, Timelike};
-    let naive = dt.naive_utc();
+    let naive = jiff::tz::Offset::UTC.to_datetime(jiff::Timestamp::from_second(epoch_secs).ok()?);
     ZipDateTime::from_date_and_time(
         naive.year() as u16,
         naive.month() as u8,
@@ -273,6 +268,14 @@ mod tests {
         // 2024-01-01T00:00:00Z = 1704067200
         let dt = epoch_to_zip_datetime(1_704_067_200).expect("2024-01-01");
         assert!(dt.is_valid());
+    }
+
+    #[test]
+    fn epoch_to_zip_datetime_clamps_even_beyond_the_civil_range() {
+        let dt = epoch_to_zip_datetime(253_402_300_800).unwrap();
+        assert_eq!((dt.year(), dt.month(), dt.day()), (2107, 12, 31));
+        assert_eq!((dt.hour(), dt.minute(), dt.second()), (23, 59, 58));
+        assert!(epoch_to_zip_datetime(i64::MAX).is_none());
     }
 
     #[test]
