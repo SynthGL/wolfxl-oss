@@ -30,14 +30,16 @@ def test_merged_cells_collection_mutations_update_cached_index() -> None:
     wb = Workbook()
     ws = wb.active
     ws.merge_cells("A1:B2")
-    assert isinstance(ws["B1"], MergedCell)
+    assert ws._is_merged_subordinate(1, 2) is True
 
+    # openpyxl's ``merged_cells.add`` records the range without creating
+    # MergedCell objects, so only the index (not ``ws[...]``) is checked.
     ws.merged_cells.add("C1:D2")
-    assert isinstance(ws["D2"], MergedCell)
+    assert ws._is_merged_subordinate(2, 4) is True
 
     ws.merged_cells.remove("A1:B2")
-    assert not isinstance(ws["B1"], MergedCell)
-    assert isinstance(ws["D2"], MergedCell)
+    assert ws._is_merged_subordinate(1, 2) is False
+    assert ws._is_merged_subordinate(2, 4) is True
 
 
 def test_merge_cells_container_mutations_update_cached_index() -> None:

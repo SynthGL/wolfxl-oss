@@ -41,8 +41,7 @@ def insert_rows(ws: Worksheet, idx: int, amount: int = 1) -> None:
     if _is_write_mode(ws):
         _shift_in_memory_cells(ws, axis="row", idx=idx, amount=amount)
         return
-    _relocate_materialized_cells(ws, axis="row", idx=idx, amount=amount)
-    _record_axis_shift(ws, "row", idx, amount)
+    _queue_axis_shift(ws, "row", idx, amount)
 
 
 def delete_rows(ws: Worksheet, idx: int, amount: int = 1) -> None:
@@ -58,8 +57,7 @@ def delete_rows(ws: Worksheet, idx: int, amount: int = 1) -> None:
     if _is_write_mode(ws):
         _shift_in_memory_cells(ws, axis="row", idx=idx, amount=-amount)
         return
-    _relocate_materialized_cells(ws, axis="row", idx=idx, amount=-amount)
-    _record_axis_shift(ws, "row", idx, -amount)
+    _queue_axis_shift(ws, "row", idx, -amount)
 
 
 def insert_cols(ws: Worksheet, idx: int | str, amount: int = 1) -> None:
@@ -74,8 +72,7 @@ def insert_cols(ws: Worksheet, idx: int | str, amount: int = 1) -> None:
     if _is_write_mode(ws):
         _shift_in_memory_cells(ws, axis="col", idx=col_idx, amount=amount)
         return
-    _relocate_materialized_cells(ws, axis="col", idx=col_idx, amount=amount)
-    _record_axis_shift(ws, "col", col_idx, amount)
+    _queue_axis_shift(ws, "col", col_idx, amount)
 
 
 def delete_cols(ws: Worksheet, idx: int | str, amount: int = 1) -> None:
@@ -90,8 +87,7 @@ def delete_cols(ws: Worksheet, idx: int | str, amount: int = 1) -> None:
     if _is_write_mode(ws):
         _shift_in_memory_cells(ws, axis="col", idx=col_idx, amount=-amount)
         return
-    _relocate_materialized_cells(ws, axis="col", idx=col_idx, amount=-amount)
-    _record_axis_shift(ws, "col", col_idx, -amount)
+    _queue_axis_shift(ws, "col", col_idx, -amount)
 
 
 def move_range(
@@ -158,7 +154,7 @@ def move_range(
         if range_obj is not None and hasattr(range_obj, "shift"):
             range_obj.shift(col_shift=int(cols), row_shift=int(rows))
         return
-    _relocate_materialized_range(  # noqa: SLF001
+    _queue_range_move(
         ws,
         int(min_row),
         int(min_col),
@@ -168,23 +164,6 @@ def move_range(
         int(cols),
         bool(translate),
     )
-    wb = ws._workbook  # noqa: SLF001
-    moves = wb._pending_range_moves  # noqa: SLF001
-    moves.append(
-        (
-            ws.title,
-            int(min_col),
-            int(min_row),
-            int(max_col),
-            int(max_row),
-            int(rows),
-            int(cols),
-            bool(translate),
-        )
-    )
-    order = getattr(wb, "_pending_structural_order", None)
-    if order is not None:
-        order.append(("move", len(moves) - 1))
     if range_obj is not None and hasattr(range_obj, "shift"):
         range_obj.shift(col_shift=int(cols), row_shift=int(rows))
 
@@ -362,117 +341,33 @@ def _recompute_write_bounds(ws: Worksheet) -> None:
     ws._next_append_row = ws._current_row + 1  # noqa: SLF001
 
 
-def _record_axis_shift(ws: Worksheet, axis: str, idx: int, amount: int) -> None:
-    wb = ws._workbook  # noqa: SLF001
-    shifts = wb._pending_axis_shifts  # noqa: SLF001
-    shifts.append((ws.title, axis, idx, amount))
-    order = getattr(wb, "_pending_structural_order", None)
-    if order is not None:
-        order.append(("axis", len(shifts) - 1))
+# ---------------------------------------------------------------------------
+# Modify mode
+#
+# Each op goes to the Rust patcher as soon as it is called, after the sheet's
+# pending cell writes. The patcher writes those earlier edits before the op, so
+# the op shifts them like content already on disk, and writes later edits in
+# the coordinates the caller used. ``ws._structural_log`` records every op in
+# call order. The Rust reader keeps serving the source package, so reads map
+# view coordinates back through the log. The log is never cleared: the reader
+# still reads the original source after any save.
+# ---------------------------------------------------------------------------
 
 
-def _disable_style_cache(ws: Worksheet) -> None:
-    from wolfxl._cell import _STYLE_PAYLOAD_CACHE_DISABLED
-
-    if getattr(ws, "_style_payload_cache", None) is not None:
-        ws._style_payload_cache = _STYLE_PAYLOAD_CACHE_DISABLED  # noqa: SLF001
-
-
-def _remap_tuple_keys(mapping: Any, transform: Any) -> dict[tuple[int, int], Any]:
-    remapped: dict[tuple[int, int], Any] = {}
-    for key, value in list(mapping.items()):
-        new_key = transform(key[0], key[1])
-        if new_key is not None:
-            remapped[new_key] = value
-    return remapped
-
-
-def _remap_a1_keys(mapping: Any, transform: Any) -> dict[str, Any]:
-    from wolfxl._utils import a1_to_rowcol, rowcol_to_a1
-
-    remapped: dict[str, Any] = {}
-    for coord, value in list(mapping.items()):
-        try:
-            row, col = a1_to_rowcol(coord)
-        except Exception:
-            remapped[coord] = value
-            continue
-        new_key = transform(row, col)
-        if new_key is None:
-            continue
-        new_coord = rowcol_to_a1(*new_key)
-        if value is not None and hasattr(value, "ref"):
-            try:
-                value.ref = new_coord
-            except Exception:
-                pass
-        remapped[new_coord] = value
-    return remapped
-
-
-def _remap_pending_state(ws: Worksheet, transform: Any) -> None:
-    ws._dirty = {  # noqa: SLF001
-        new_key
-        for key in ws._dirty  # noqa: SLF001
-        if (new_key := transform(key[0], key[1])) is not None
-    }
-    ws._dirty_values = _remap_tuple_keys(ws._dirty_values, transform)  # noqa: SLF001
-    ws._format_dirty_cells = {  # noqa: SLF001
-        new_key
-        for key in ws._format_dirty_cells  # noqa: SLF001
-        if (new_key := transform(key[0], key[1])) is not None
-    }
-    if ws._pending_rich_text:  # noqa: SLF001
-        ws._pending_rich_text = _remap_tuple_keys(ws._pending_rich_text, transform)  # noqa: SLF001
-    if ws._pending_array_formulas:  # noqa: SLF001
-        ws._pending_array_formulas = _remap_tuple_keys(  # noqa: SLF001
-            ws._pending_array_formulas, transform
-        )
-    if ws._pending_hyperlinks:  # noqa: SLF001
-        ws._pending_hyperlinks = _remap_a1_keys(ws._pending_hyperlinks, transform)  # noqa: SLF001
-    if ws._pending_comments:  # noqa: SLF001
-        ws._pending_comments = _remap_a1_keys(ws._pending_comments, transform)  # noqa: SLF001
-    if ws._pending_threaded_comments:  # noqa: SLF001
-        ws._pending_threaded_comments = _remap_a1_keys(  # noqa: SLF001
-            ws._pending_threaded_comments, transform
-        )
-
-
-def _shift_transform(axis: str, idx: int, amount: int):
-    deleted_end = idx + abs(amount) - 1
-
-    def transform(row: int, col: int) -> tuple[int, int] | None:
-        coord = row if axis == "row" else col
-        if amount > 0:
-            if coord >= idx:
-                coord += amount
-        elif idx <= coord <= deleted_end:
-            return None
-        elif coord > deleted_end:
-            coord -= -amount
-        return (coord, col) if axis == "row" else (row, coord)
-
-    return transform
-
-
-def _relocate_materialized_cells(ws: Worksheet, *, axis: str, idx: int, amount: int) -> None:
-    _materialize_pending_write_buffers(ws)
-    _disable_style_cache(ws)
-    if amount == 0:
-        return
+def _queue_axis_shift(ws: Worksheet, axis: str, idx: int, amount: int) -> None:
+    patcher = _modify_patcher(ws)
+    ws._flush()  # noqa: SLF001
+    patcher.queue_axis_shift(ws.title, axis, idx, amount)
+    entry = ("axis", axis, idx, amount)
     transform = _shift_transform(axis, idx, amount)
-    new_cells: dict[tuple[int, int], Any] = {}
-    for key, cell in list(ws._cells.items()):  # noqa: SLF001
-        new_key = transform(key[0], key[1])
-        if new_key is None:
-            continue
-        cell._row, cell._col = new_key  # noqa: SLF001
-        new_cells[new_key] = cell
-    ws._cells = new_cells  # noqa: SLF001
-    _remap_pending_state(ws, transform)
+    ws._cells = _remap_cells(ws._cells, transform)  # noqa: SLF001
+    _rebase_view_state(ws, entry, transform)
+    if axis == "row":
+        ws._next_append_row = _shift_row_cursor(ws._next_append_row - 1, idx, amount) + 1  # noqa: SLF001
+        ws._current_row = _shift_row_cursor(ws._current_row, idx, amount)  # noqa: SLF001
 
 
-def _relocate_materialized_range(
+def _queue_range_move(
     ws: Worksheet,
     min_row: int,
     min_col: int,
@@ -482,164 +377,268 @@ def _relocate_materialized_range(
     cols: int,
     translate: bool,
 ) -> None:
-    _materialize_pending_write_buffers(ws)
+    patcher = _modify_patcher(ws)
+    ws._flush()  # noqa: SLF001
+    patcher.queue_range_move(ws.title, min_col, min_row, max_col, max_row, rows, cols, translate)
+    entry = ("move", min_col, min_row, max_col, max_row, rows, cols)
+    transform = _move_transform(entry)
+    moved: dict[tuple[int, int], Any] = {}
+    kept: dict[tuple[int, int], Any] = {}
+    for (row, col), cell in ws._cells.items():  # noqa: SLF001
+        if min_row <= row <= max_row and min_col <= col <= max_col:
+            # The patcher paste-translates formulas inside the moved block
+            # whatever ``translate`` says, so the view does too.
+            _translate_cell_formula(cell, row, col, rows, cols)
+            moved[(row + rows, col + cols)] = cell
+        elif transform(row, col) is not None:
+            kept[(row, col)] = cell
+    kept.update(moved)
+    for (row, col), cell in kept.items():
+        cell._row, cell._col = row, col  # noqa: SLF001
+    ws._cells = kept  # noqa: SLF001
+    _rebase_view_state(ws, entry, transform)
+
+
+def _modify_patcher(ws: Worksheet) -> Any:
+    """Return the patcher for a structural op, opening it for a read workbook."""
+    wb = ws._workbook  # noqa: SLF001
+    if wb._rust_patcher is None:  # noqa: SLF001
+        from wolfxl._workbook_sheets import _promote_source_backed_read_workbook
+
+        _promote_source_backed_read_workbook(wb)
+    if wb._rust_patcher is None:  # noqa: SLF001
+        raise RuntimeError(
+            "row, column, and range moves need an editable workbook; "
+            "reopen with modify=True (read_only=True workbooks cannot be edited)"
+        )
+    return wb._rust_patcher  # noqa: SLF001
+
+
+def _rebase_view_state(ws: Worksheet, entry: tuple, transform: Any) -> None:
+    """Move per-cell view state and merges to the coordinates after ``entry``."""
+    from wolfxl._worksheet_merged_index import invalidate_merged_range_index
+
+    ws._structural_log.append(entry)  # noqa: SLF001
+    ws._workbook._cells_relocated_on_save = True  # noqa: SLF001
     _disable_style_cache(ws)
-    if rows == 0 and cols == 0:
-        return
-    dst_min_row = min_row + rows
-    dst_max_row = max_row + rows
-    dst_min_col = min_col + cols
-    dst_max_col = max_col + cols
+    for attr in ("_pending_rich_text", "_pending_array_formulas"):
+        mapping = getattr(ws, attr)
+        if mapping:
+            setattr(ws, attr, _remap_cells(mapping, transform))
+    # Merges loaded later are mapped through the whole log on load. Unmerges
+    # are applied to the saved package, so they use final coordinates too.
+    attrs = [
+        "_collection_merged_ranges",
+        "_pending_collection_merged_ranges",
+        "_pending_unmerged_ranges",
+    ]
+    if ws._merged_ranges_loaded:  # noqa: SLF001
+        attrs.append("_merged_ranges")
+    for attr in attrs:
+        refs = getattr(ws, attr)
+        if refs:
+            setattr(ws, attr, _ranges_through(refs, (entry,)))
+    invalidate_merged_range_index(ws)
 
-    def in_src(row: int, col: int) -> bool:
-        return min_row <= row <= max_row and min_col <= col <= max_col
 
-    def in_dst(row: int, col: int) -> bool:
-        return dst_min_row <= row <= dst_max_row and dst_min_col <= col <= dst_max_col
+def _remap_cells(mapping: dict[tuple[int, int], Any], transform: Any) -> dict[tuple[int, int], Any]:
+    remapped: dict[tuple[int, int], Any] = {}
+    for (row, col), value in mapping.items():
+        new_key = transform(row, col)
+        if new_key is None:
+            continue
+        if hasattr(value, "_row") and hasattr(value, "_col"):
+            value._row, value._col = new_key  # noqa: SLF001
+        remapped[new_key] = value
+    return remapped
 
-    cells = ws._cells  # noqa: SLF001
-    source: dict[tuple[int, int], Any] = {}
-    for key in list(cells):
-        if in_src(key[0], key[1]):
-            source[key] = cells.pop(key)
-    for key in list(cells):
-        if in_dst(key[0], key[1]):
-            del cells[key]
-    for (row, col), cell in source.items():
-        _translate_cell_formula(cell, row, col, rows, cols)
-        cell._row = row + rows  # noqa: SLF001
-        cell._col = col + cols  # noqa: SLF001
-        cells[(row + rows, col + cols)] = cell
+
+def _shift_row_cursor(row: int, idx: int, amount: int) -> int:
+    """Return where the last used row ``row`` lands after a row shift."""
+    if row < idx:
+        return row
+    if amount > 0:
+        return row + amount
+    if row <= idx - amount - 1:
+        return idx - 1
+    return row + amount
+
+
+def _disable_style_cache(ws: Worksheet) -> None:
+    from wolfxl._cell import _STYLE_PAYLOAD_CACHE_DISABLED
+
+    if getattr(ws, "_style_payload_cache", None) is not None:
+        ws._style_payload_cache = _STYLE_PAYLOAD_CACHE_DISABLED  # noqa: SLF001
+
+
+def _shift_transform(axis: str, idx: int, amount: int) -> Any:
+    deleted_end = idx - amount - 1
 
     def transform(row: int, col: int) -> tuple[int, int] | None:
-        if in_src(row, col):
+        coord = row if axis == "row" else col
+        if coord >= idx:
+            if amount < 0 and coord <= deleted_end:
+                return None
+            coord += amount
+        return (coord, col) if axis == "row" else (row, coord)
+
+    return transform
+
+
+def _move_transform(entry: tuple) -> Any:
+    _, min_col, min_row, max_col, max_row, rows, cols = entry
+
+    def transform(row: int, col: int) -> tuple[int, int] | None:
+        if min_row <= row <= max_row and min_col <= col <= max_col:
             return (row + rows, col + cols)
-        if in_dst(row, col):
+        if (
+            min_row + rows <= row <= max_row + rows
+            and min_col + cols <= col <= max_col + cols
+        ):
             return None
         return (row, col)
 
-    _remap_pending_state(ws, transform)
+    return transform
 
 
 def has_pending_structure(ws: Worksheet) -> bool:
-    wb = getattr(ws, "_workbook", None)
-    if wb is None:
+    """Return whether the reader's coordinates differ from this sheet's view."""
+    return bool(getattr(ws, "_structural_log", None))
+
+
+def reader_serves_view(ws: Worksheet) -> bool:
+    """Return whether bulk reader paths can answer view-coordinate reads.
+
+    They cannot after a structural op, which the reader has not applied, or
+    for a sheet queued by ``create_sheet`` that has no source part yet.
+    """
+    if getattr(ws._workbook, "_rust_reader", None) is None:  # noqa: SLF001
         return False
-    if not getattr(wb, "_pending_axis_shifts", ()) and not getattr(
-        wb, "_pending_range_moves", ()
-    ):
+    if has_pending_structure(ws):
         return False
-    title = getattr(ws, "_title", getattr(ws, "title", None))
-    for op in getattr(wb, "_pending_axis_shifts", ()):
-        if op[0] == title:
-            return True
-    for op in getattr(wb, "_pending_range_moves", ()):
-        if op[0] == title:
-            return True
-    return False
+    titles = getattr(ws._workbook, "_patcher_pending_created_titles", None)  # noqa: SLF001
+    return not (titles and ws._title in titles)  # noqa: SLF001
 
 
 def view_to_source_coord(ws: Worksheet, row: int, col: int) -> tuple[int, int] | None:
-    wb = getattr(ws, "_workbook", None)
-    if wb is None:
-        return (row, col)
-    moves = getattr(wb, "_pending_range_moves", ())
-    shifts = getattr(wb, "_pending_axis_shifts", ())
-    if not moves and not shifts:
-        return (row, col)
-    title = getattr(ws, "_title", getattr(ws, "title", None))
-    for move in reversed(moves):
-        if move[0] != title:
+    """Map a view cell to the source cell the reader knows, or ``None`` if new."""
+    for entry in reversed(getattr(ws, "_structural_log", ())):
+        if entry[0] == "axis":
+            _, axis, idx, n = entry
+            coord = row if axis == "row" else col
+            if coord >= idx:
+                if 0 < n and coord < idx + n:
+                    return None
+                coord -= n
+            if axis == "row":
+                row = coord
+            else:
+                col = coord
             continue
-        _, min_col, min_row, max_col, max_row, rows, cols, _translate = move
-        dst_min_row = min_row + rows
-        dst_max_row = max_row + rows
-        dst_min_col = min_col + cols
-        dst_max_col = max_col + cols
-        if dst_min_row <= row <= dst_max_row and dst_min_col <= col <= dst_max_col:
+        _, min_col, min_row, max_col, max_row, rows, cols = entry
+        if (
+            min_row + rows <= row <= max_row + rows
+            and min_col + cols <= col <= max_col + cols
+        ):
             row -= rows
             col -= cols
         elif min_row <= row <= max_row and min_col <= col <= max_col:
             return None
-    for sheet, axis, idx, n in reversed(shifts):
-        if sheet != title:
-            continue
-        coord = row if axis == "row" else col
-        if n > 0:
-            if idx <= coord < idx + n:
-                return None
-            if coord >= idx + n:
-                coord -= n
-        elif coord >= idx:
-            coord += -n
-        if axis == "row":
-            row = coord
-        else:
-            col = coord
     return (row, col)
 
 
 def _shift_interval(lo: int, hi: int, idx: int, n: int) -> tuple[int, int] | None:
-    if n > 0:
-        if lo >= idx:
-            lo += n
-        if hi >= idx:
-            hi += n
-        return lo, hi
-    m = -n
+    """Shift the inclusive interval ``lo..hi``; ``None`` when all of it is deleted."""
     if hi < idx:
         return lo, hi
-    if lo >= idx + m:
-        return lo - m, hi - m
-    if hi >= idx + m:
-        new_lo = lo if lo < idx else idx
-        return new_lo, hi - m
-    return None
+    if n > 0:
+        return (lo + n if lo >= idx else lo), hi + n
+    deleted_end = idx - n - 1
+    new_lo = lo if lo < idx else max(idx, lo + n)
+    new_hi = idx - 1 if hi <= deleted_end else hi + n
+    if new_lo > new_hi:
+        return None
+    return new_lo, new_hi
+
+
+def _bounds_through(
+    bounds: tuple[int, int, int, int], entry: tuple
+) -> tuple[int, int, int, int] | None:
+    """Apply one log entry to ``(min_row, min_col, max_row, max_col)`` bounds."""
+    min_row, min_col, max_row, max_col = bounds
+    if entry[0] == "axis":
+        _, axis, idx, n = entry
+        if axis == "row":
+            shifted = _shift_interval(min_row, max_row, idx, n)
+            if shifted is None:
+                return None
+            return (shifted[0], min_col, shifted[1], max_col)
+        shifted = _shift_interval(min_col, max_col, idx, n)
+        if shifted is None:
+            return None
+        return (min_row, shifted[0], max_row, shifted[1])
+    _, m_min_col, m_min_row, m_max_col, m_max_row, rows, cols = entry
+    if (
+        min_row > m_max_row
+        or max_row < m_min_row
+        or min_col > m_max_col
+        or max_col < m_min_col
+    ):
+        return bounds
+    return (
+        min(min_row, m_min_row + rows),
+        min(min_col, m_min_col + cols),
+        max(max_row, m_max_row + rows),
+        max(max_col, m_max_col + cols),
+    )
 
 
 def transform_bounds_to_view(
     ws: Worksheet, bounds: tuple[int, int, int, int] | None
 ) -> tuple[int, int, int, int] | None:
-    wb = getattr(ws, "_workbook", None)
-    if wb is None or bounds is None:
-        return bounds
-    moves = getattr(wb, "_pending_range_moves", ())
-    shifts = getattr(wb, "_pending_axis_shifts", ())
-    if not moves and not shifts:
-        return bounds
-    title = getattr(ws, "_title", getattr(ws, "title", None))
-    min_row, min_col, max_row, max_col = bounds
-    for sheet, axis, idx, n in shifts:
-        if sheet != title:
+    """Map reader bounds through every structural op, in call order."""
+    for entry in getattr(ws, "_structural_log", ()):
+        if bounds is None:
+            return None
+        bounds = _bounds_through(bounds, entry)
+    return bounds
+
+
+def _ranges_through(refs: Any, entries: Any) -> set[str]:
+    """Map A1 range refs through log entries, dropping ranges that vanish."""
+    from wolfxl._utils import rowcol_to_a1
+
+    mapped: set[str] = set()
+    for ref in refs:
+        try:
+            min_col, min_row, max_col, max_row = range_boundaries(str(ref))
+        except Exception:
+            mapped.add(ref)
             continue
-        if axis == "row":
-            shifted = _shift_interval(min_row, max_row, idx, n)
-            if shifted is None:
-                return None
-            min_row, max_row = shifted
-        else:
-            shifted = _shift_interval(min_col, max_col, idx, n)
-            if shifted is None:
-                return None
-            min_col, max_col = shifted
-    for move in moves:
-        if move[0] != title:
+        if None in (min_col, min_row, max_col, max_row):
+            mapped.add(ref)
             continue
-        _, m_min_col, m_min_row, m_max_col, m_max_row, rows, cols, _translate = move
-        intersects_src = (
-            min_row <= m_max_row
-            and max_row >= m_min_row
-            and min_col <= m_max_col
-            and max_col >= m_min_col
-        )
-        if not intersects_src:
+        bounds: tuple[int, int, int, int] | None = (min_row, min_col, max_row, max_col)
+        for entry in entries:
+            if bounds is None:
+                break
+            if entry[0] == "axis":
+                bounds = _bounds_through(bounds, entry)
+                continue
+            _, m_min_col, m_min_row, m_max_col, m_max_row, rows, cols = entry
+            r0, c0, r1, c1 = bounds
+            if m_min_row <= r0 and r1 <= m_max_row and m_min_col <= c0 and c1 <= m_max_col:
+                bounds = (r0 + rows, c0 + cols, r1 + rows, c1 + cols)
+        if bounds is None:
             continue
-        dst_min_row = m_min_row + rows
-        dst_max_row = m_max_row + rows
-        dst_min_col = m_min_col + cols
-        dst_max_col = m_max_col + cols
-        min_row = min(min_row, dst_min_row)
-        min_col = min(min_col, dst_min_col)
-        max_row = max(max_row, dst_max_row)
-        max_col = max(max_col, dst_max_col)
-    return (min_row, min_col, max_row, max_col)
+        r0, c0, r1, c1 = bounds
+        mapped.add(f"{rowcol_to_a1(r0, c0)}:{rowcol_to_a1(r1, c1)}")
+    return mapped
+
+
+def source_ranges_to_view(ws: Worksheet, refs: Any) -> set[str]:
+    """Map merge refs read from the source package into this sheet's view."""
+    log = getattr(ws, "_structural_log", None)
+    if not log:
+        return {str(ref) for ref in refs}
+    return _ranges_through((str(ref) for ref in refs), log)

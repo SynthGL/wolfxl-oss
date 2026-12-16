@@ -6,8 +6,11 @@ use std::fs::File;
 use pyo3::prelude::*;
 use zip::ZipArchive;
 
+use super::patcher_models::StructuralOp;
+use super::patcher_sheet_blocks::apply_cell_patches_phase;
 use super::patcher_workbook::patched_or_source_part_bytes;
 use super::shared_strings;
+use super::sheet_patcher::CellPatch;
 use super::XlsxPatcher;
 
 fn read_sheet_bytes(
@@ -213,28 +216,35 @@ fn apply_one_range_move(
     Ok(())
 }
 
+/// Apply the queued structural ops in user-call order.
+///
+/// `later_batches[i]` holds the cell patches queued between op `i` and op
+/// `i + 1`; the last entry holds the patches queued after the final op. Each
+/// batch is written right before the next op, so it is shifted only by the
+/// ops queued after it. Phase 3 already wrote the batch queued before the
+/// first op.
 pub(super) fn apply_structural_ops_phase(
     patcher: &mut XlsxPatcher,
+    later_batches: &[HashMap<String, Vec<CellPatch>>],
     file_patches: &mut HashMap<String, Vec<u8>>,
     zip: &mut ZipArchive<File>,
 ) -> PyResult<()> {
-    let mut ops: Vec<(u64, u8, usize)> = Vec::new();
-    for (i, op) in patcher.queued_axis_shifts.iter().enumerate() {
-        ops.push((op.seq, 0, i));
-    }
-    for (i, op) in patcher.queued_range_moves.iter().enumerate() {
-        ops.push((op.seq, 1, i));
-    }
-    ops.sort_by_key(|(seq, _, _)| *seq);
-
-    let shifts = patcher.queued_axis_shifts.clone();
-    let moves = patcher.queued_range_moves.clone();
-    for (_, kind, i) in ops {
-        if kind == 0 {
-            apply_one_axis_shift(patcher, file_patches, zip, &shifts[i])?;
-        } else {
-            apply_one_range_move(patcher, file_patches, zip, &moves[i])?;
+    let ops = patcher.queued_structural_ops.clone();
+    for (i, op) in ops.iter().enumerate() {
+        if i > 0 {
+            apply_cell_patches_phase(patcher, &later_batches[i - 1], file_patches, zip)?;
         }
+        match op {
+            StructuralOp::AxisShift(shift) => {
+                apply_one_axis_shift(patcher, file_patches, zip, shift)?
+            }
+            StructuralOp::RangeMove(range_move) => {
+                apply_one_range_move(patcher, file_patches, zip, range_move)?
+            }
+        }
+    }
+    if let Some(last) = later_batches.last() {
+        apply_cell_patches_phase(patcher, last, file_patches, zip)?;
     }
 
     Ok(())

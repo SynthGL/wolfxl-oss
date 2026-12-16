@@ -1361,18 +1361,6 @@ class Workbook:
         """
         _workbook_patcher_flush.flush_pending_conditional_formats_to_patcher(self)
 
-    def _flush_pending_structural_ops_to_patcher(self) -> None:
-        """Drain queued axis shifts and range moves in call order."""
-        _workbook_patcher_flush.flush_pending_structural_ops_to_patcher(self)
-
-    def _flush_pending_axis_shifts_to_patcher(self) -> None:
-        """Drain queued structural ops into the patcher."""
-        _workbook_patcher_flush.flush_pending_structural_ops_to_patcher(self)
-
-    def _flush_pending_range_moves_to_patcher(self) -> None:
-        """Drain queued structural ops into the patcher."""
-        _workbook_patcher_flush.flush_pending_structural_ops_to_patcher(self)
-
     def _flush_pending_sheet_copies_to_patcher(self) -> None:
         """Drain queued sheet copies into the patcher.
 

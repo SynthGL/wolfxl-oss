@@ -119,7 +119,7 @@ from wolfxl._worksheet_write_buffers import (
 )
 from wolfxl._utils import a1_to_rowcol, rowcol_to_a1
 from wolfxl.utils import quote_sheetname
-from wolfxl.utils.cell import get_column_letter, range_boundaries
+from wolfxl.utils.cell import get_column_letter
 from wolfxl.utils.exceptions import IllegalCharacterError
 
 if TYPE_CHECKING:
@@ -443,7 +443,7 @@ class Worksheet:
         "_sheet_state", "_sheet_state_dirty",
         "_merged_ranges", "_merged_ranges_loaded", "_collection_merged_ranges",
         "_pending_collection_merged_ranges", "_pending_unmerged_ranges",
-        "_merged_range_index",
+        "_merged_range_index", "_structural_log",
         "_print_area", "_sheet_visibility_cache",
         # Read caches populated lazily on first access.
         "_style_payload_cache", "_style_component_cache",
@@ -581,14 +581,6 @@ class Worksheet:
         wb._sheet_names[idx] = value  # noqa: SLF001
         wb._sheets[value] = wb._sheets.pop(old)  # noqa: SLF001
         self._title = value
-        for attr in ("_pending_axis_shifts", "_pending_range_moves"):
-            pending = getattr(wb, attr, None)
-            if pending:
-                setattr(
-                    wb,
-                    attr,
-                    [(value, *entry[1:]) if entry[0] == old else entry for entry in pending],
-                )
         # The source reader knows this sheet only by its old title.
         getattr(wb, "_source_worksheets", {}).pop(id(self), None)
         self._defined_names_cache = None
@@ -1190,11 +1182,7 @@ class Worksheet:
             and key not in cells
             and self._plain_cell_fast_path
             and not (
-                (
-                    self._merged_ranges
-                    or self._collection_merged_ranges
-                    or getattr(self._workbook, "_rust_reader", None) is not None
-                )
+                (self._merged_ranges or getattr(self._workbook, "_rust_reader", None) is not None)
                 and self._is_merged_subordinate(row, column)
             )
             and (not pending_array_formulas or key not in pending_array_formulas)
@@ -1237,11 +1225,7 @@ class Worksheet:
         if self._append_buffer:
             self._materialize_append_buffer()
         if (
-            (
-                self._merged_ranges
-                or self._collection_merged_ranges
-                or getattr(self._workbook, "_rust_reader", None) is not None
-            )
+            (self._merged_ranges or getattr(self._workbook, "_rust_reader", None) is not None)
             and self._is_merged_subordinate(row, col)
         ):
             return MergedCell(self, row, col)

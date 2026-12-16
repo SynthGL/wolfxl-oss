@@ -876,18 +876,20 @@ pub(super) fn apply_autofilter_phase(
 
 pub(super) fn apply_worksheet_xml_patch_phase(
     patcher: &mut XlsxPatcher,
+    sheet_cell_patches: &HashMap<String, Vec<CellPatch>>,
     local_blocks: &HashMap<String, Vec<SheetBlock>>,
     autofilter_hidden_rows: &HashMap<String, Vec<u32>>,
     file_patches: &mut HashMap<String, Vec<u8>>,
     zip: &mut ZipArchive<File>,
 ) -> PyResult<()> {
     let mut all_sheet_paths: HashSet<String> = HashSet::new();
+    all_sheet_paths.extend(sheet_cell_patches.keys().cloned());
     all_sheet_paths.extend(local_blocks.keys().cloned());
     all_sheet_paths.extend(autofilter_hidden_rows.keys().cloned());
 
     for sheet_path in &all_sheet_paths {
-        // Compose sibling OOXML blocks and autoFilter row hiding against the
-        // newest sheet bytes, including Phase 2.7 cloned sheets.
+        // Compose cell edits, sibling OOXML blocks, and autoFilter row hiding
+        // against the newest sheet bytes, including Phase 2.7 cloned sheets.
         let xml = if let Some(bytes) = file_patches.get(sheet_path) {
             String::from_utf8_lossy(bytes).into_owned()
         } else if let Some(bytes) = patcher.file_adds.get(sheet_path) {
@@ -896,15 +898,23 @@ pub(super) fn apply_worksheet_xml_patch_phase(
             ooxml_util::zip_read_to_string(zip, sheet_path)?
         };
 
+        let after_cells: Vec<u8> = if let Some(patches) = sheet_cell_patches.get(sheet_path) {
+            sheet_patcher::patch_worksheet(&xml, patches)
+                .map_err(|e| PyIOError::new_err(format!("Patch failed: {e}")))?
+                .into_bytes()
+        } else {
+            xml.into_bytes()
+        };
+
         let after_blocks = if let Some(blocks) = local_blocks.get(sheet_path) {
             if blocks.is_empty() {
-                xml.into_bytes()
+                after_cells
             } else {
-                wolfxl_merger::merge_blocks(xml.as_bytes(), blocks.clone())
+                wolfxl_merger::merge_blocks(&after_cells, blocks.clone())
                     .map_err(|e| PyIOError::new_err(format!("Merge failed: {e}")))?
             }
         } else {
-            xml.into_bytes()
+            after_cells
         };
 
         let after_blocks = if let Some(rows) = autofilter_hidden_rows.get(sheet_path) {

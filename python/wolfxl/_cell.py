@@ -36,7 +36,7 @@ from wolfxl.styles.protection import Protection
 from wolfxl._utils import column_letter as _column_letter
 from wolfxl._utils import rowcol_to_a1
 from wolfxl._worksheet_rich_text import runs_payload_to_cellrichtext
-from wolfxl.utils.cell import column_index_from_string, range_boundaries
+from wolfxl.utils.cell import column_index_from_string
 from wolfxl.utils.exceptions import IllegalCharacterError
 from wolfxl.utils.numbers import is_date_format
 
@@ -1684,9 +1684,9 @@ def _can_build_style_payload_cache(ws: Worksheet) -> bool:
         return False
     if getattr(wb, "_format", "xlsx") != "xlsx":
         return False
-    from wolfxl._worksheet_structural import has_pending_structure
+    from wolfxl._worksheet_structural import reader_serves_view
 
-    if has_pending_structure(ws):
+    if not reader_serves_view(ws):
         return False
     if not hasattr(reader, "read_sheet_style_ids"):
         return False
@@ -1854,7 +1854,9 @@ def _merged_range_refs(ws: Any) -> set[str]:
     if reader is None:
         return set()
     try:
-        refs = {str(ref) for ref in reader.read_merged_ranges(ws._title)}  # noqa: SLF001
+        from wolfxl._worksheet_structural import source_ranges_to_view
+
+        refs = source_ranges_to_view(ws, reader.read_merged_ranges(ws._title))  # noqa: SLF001
     except Exception:
         return set(getattr(ws, "_merged_ranges", set()))
     try:

@@ -33,7 +33,9 @@ def _loaded_merged_range_refs(ws: Worksheet) -> set[str]:
                 if read_ranges is None:
                     read_ranges = reader.read_merged_ranges
                 title = getattr(ws, "_title", getattr(ws, "title", ""))
-                merged.update(str(ref) for ref in read_ranges(title))
+                from wolfxl._worksheet_structural import source_ranges_to_view
+
+                merged.update(source_ranges_to_view(ws, read_ranges(title)))
             except Exception:
                 pass
         try:
