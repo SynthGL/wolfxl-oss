@@ -1676,6 +1676,17 @@ impl NativeXlsxBook {
 
     /// Parse a worksheet into sparse decoded cells.
     pub fn worksheet(&self, sheet_name: &str) -> Result<WorksheetData> {
+        self.read_worksheet(sheet_name, false)
+    }
+
+    /// Like `worksheet`, but retain long integer literals for consumers with
+    /// arbitrary-precision integers. Such cells have `CellDataType::Number`
+    /// and `CellValue::String` containing the original decimal text.
+    pub fn worksheet_with_integer_text(&self, sheet_name: &str) -> Result<WorksheetData> {
+        self.read_worksheet(sheet_name, true)
+    }
+
+    fn read_worksheet(&self, sheet_name: &str, keep_integer_text: bool) -> Result<WorksheetData> {
         let Some(info) = self.sheets.iter().find(|s| s.name == sheet_name) else {
             return Err(ReaderError::SheetNotFound(sheet_name.to_string()));
         };
@@ -1722,6 +1733,7 @@ impl NativeXlsxBook {
             rels.as_ref(),
             comments,
             tables,
+            keep_integer_text,
         )?;
         data.images = images;
         data.charts = charts;
@@ -3237,6 +3249,7 @@ fn parse_worksheet(
     rels: Option<&RelsGraph>,
     comments: Vec<Comment>,
     tables: Vec<Table>,
+    keep_integer_text: bool,
 ) -> Result<WorksheetData> {
     let mut reader = XmlReader::from_str(xml);
     let mut dimension = None;
@@ -3548,7 +3561,7 @@ fn parse_worksheet(
                 }
                 b"c" => {
                     let builder = CellBuilder::from_start(&e, &mut refs);
-                    cells.push(builder.finish(shared_strings)?);
+                    cells.push(builder.finish(shared_strings, keep_integer_text)?);
                 }
                 b"f" => {
                     if let Some(cell) = current.as_mut() {
@@ -3639,7 +3652,7 @@ fn parse_worksheet(
             Ok(Event::End(e)) => match e.local_name().as_ref().as_bytes() {
                 b"c" => {
                     if let Some(builder) = current.take() {
-                        cells.push(builder.finish(shared_strings)?);
+                        cells.push(builder.finish(shared_strings, keep_integer_text)?);
                     }
                 }
                 b"formula1" => {
@@ -7058,7 +7071,7 @@ impl CellBuilder {
         self.inline_current_props = None;
     }
 
-    fn finish(mut self, shared_strings: &SharedStrings) -> Result<Cell> {
+    fn finish(mut self, shared_strings: &SharedStrings, keep_integer_text: bool) -> Result<Cell> {
         if self.inline_current_props.is_some() {
             self.end_inline_props();
         }
@@ -7107,6 +7120,8 @@ impl CellBuilder {
                 let raw = self.value_text.trim();
                 if raw.is_empty() {
                     CellValue::Empty
+                } else if keep_integer_text && !float_text && is_long_integer(raw) {
+                    CellValue::String(self.value_text)
                 } else {
                     raw.parse::<f64>().map(CellValue::Number).map_err(|e| {
                         ReaderError::Xml(format!("invalid numeric cell {}: {e}", self.coordinate))
@@ -7153,6 +7168,19 @@ impl CellBuilder {
             rich_text,
         })
     }
+}
+
+/// Every integer shorter than 16 digits is exactly representable as f64.
+/// Ignore leading zeros so a padded date serial still gets date conversion.
+fn is_long_integer(text: &str) -> bool {
+    if text.len() < 16 {
+        return false;
+    }
+    let digits = text
+        .strip_prefix(['+', '-'])
+        .unwrap_or(text)
+        .trim_start_matches('0');
+    digits.len() >= 16 && digits.as_bytes().iter().all(u8::is_ascii_digit)
 }
 
 /// openpyxl's `_cast_number`: numeric text with a decimal point or exponent is a
@@ -7815,7 +7843,7 @@ mod tests {
         }
         xml.push_str("</sheetData></worksheet>");
 
-        let sheet = parse_worksheet(&xml, &strings, None, Vec::new(), Vec::new()).unwrap();
+        let sheet = parse_worksheet(&xml, &strings, None, Vec::new(), Vec::new(), false).unwrap();
         assert_eq!(sheet.cells.len(), 2 * repeats as usize);
         let plain = &strings.values[0];
         let rich_text = &strings.values[1];
@@ -8184,7 +8212,7 @@ mod tests {
             values: vec![Arc::from("Shared")],
             rich_text: vec![None],
         };
-        let sheet = parse_worksheet(xml, &shared_strings, None, Vec::new(), Vec::new())
+        let sheet = parse_worksheet(xml, &shared_strings, None, Vec::new(), Vec::new(), false)
             .expect("parse worksheet");
         assert_eq!(sheet.dimension.as_deref(), Some("A1:D2"));
         assert_eq!(sheet.merged_ranges, vec!["A3:B3"]);
@@ -8418,7 +8446,7 @@ mod tests {
             <c r="E1" t="str"><v>1.5</v></c>
         </row></sheetData></worksheet>"#;
         let shared = SharedStrings::default();
-        let sheet = parse_worksheet(xml, &shared, None, Vec::new(), Vec::new()).unwrap();
+        let sheet = parse_worksheet(xml, &shared, None, Vec::new(), Vec::new(), false).unwrap();
         let eager: Vec<bool> = sheet
             .cells
             .iter()
@@ -8438,7 +8466,7 @@ mod tests {
         </row></sheetData></worksheet>";
         let shared = SharedStrings::default();
         let expected = CellValue::String("a\nb\nc\rd".into());
-        let sheet = parse_worksheet(xml, &shared, None, Vec::new(), Vec::new()).unwrap();
+        let sheet = parse_worksheet(xml, &shared, None, Vec::new(), Vec::new(), false).unwrap();
         assert_eq!(sheet.cells[0].value, expected);
         assert_eq!(sheet.cells[1].value, expected);
         let values = parse_worksheet_value_cells(xml, &shared).unwrap();
@@ -8477,8 +8505,15 @@ mod tests {
                 <c r="A3" t="d"><v>10:10:10</v></c>
             </row>
         </sheetData></worksheet>"#;
-        let sheet = parse_worksheet(xml, &SharedStrings::default(), None, Vec::new(), Vec::new())
-            .expect("parse worksheet");
+        let sheet = parse_worksheet(
+            xml,
+            &SharedStrings::default(),
+            None,
+            Vec::new(),
+            Vec::new(),
+            false,
+        )
+        .expect("parse worksheet");
 
         assert_eq!(
             sheet
@@ -8514,8 +8549,15 @@ mod tests {
             </row>
         </sheetData></worksheet>"#;
 
-        let sheet = parse_worksheet(xml, &SharedStrings::default(), None, Vec::new(), Vec::new())
-            .expect("parse worksheet");
+        let sheet = parse_worksheet(
+            xml,
+            &SharedStrings::default(),
+            None,
+            Vec::new(),
+            Vec::new(),
+            false,
+        )
+        .expect("parse worksheet");
         let formulas: HashMap<_, _> = sheet
             .cells
             .iter()
@@ -8556,6 +8598,7 @@ mod tests {
             Some(&rels),
             Vec::new(),
             Vec::new(),
+            false,
         )
         .expect("parse worksheet");
         assert_eq!(
@@ -8954,7 +8997,7 @@ mod tests {
         <headerFooter><oddHeader>&amp;LLeft&amp;CCenter &amp;&amp; text&amp;RRight</oddHeader></headerFooter>
         </worksheet>"#;
         let shared = SharedStrings::default();
-        let sheet = parse_worksheet(xml, &shared, None, Vec::new(), Vec::new()).unwrap();
+        let sheet = parse_worksheet(xml, &shared, None, Vec::new(), Vec::new(), false).unwrap();
         assert_eq!(sheet.cells[0].value, CellValue::String("A\r\n&B".into()));
         let runs = sheet.cells[0].rich_text.as_ref().unwrap();
         assert_eq!(runs[0].text, "A\r\n&");
@@ -8984,7 +9027,7 @@ mod tests {
         }
         assert_eq!(values.len(), sheet.cells.len());
         let invalid = "<worksheet><sheetData><row r='1'><c r='A1' t='inlineStr'><is><t>&unknown;</t></is></c></row></sheetData></worksheet>";
-        assert!(parse_worksheet(invalid, &shared, None, Vec::new(), Vec::new()).is_err());
+        assert!(parse_worksheet(invalid, &shared, None, Vec::new(), Vec::new(), false).is_err());
         assert!(parse_worksheet_value_cells(invalid, &shared).is_err());
     }
 

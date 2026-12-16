@@ -513,10 +513,26 @@ fn text(value: &CellValue) -> String {
         CellValue::Float(float) => float.to_string(),
         CellValue::Bool(true) => "TRUE".to_string(),
         CellValue::Bool(false) => "FALSE".to_string(),
-        CellValue::Date(date) => date.format("%Y-%m-%d").to_string(),
-        CellValue::DateTime(datetime) => datetime.format("%Y-%m-%dT%H:%M:%S%.f").to_string(),
-        CellValue::Time(time) => time.format("%H:%M:%S%.f").to_string(),
+        CellValue::Date(date) => date.strftime("%Y-%m-%d").to_string(),
+        CellValue::DateTime(datetime) => {
+            let precision = fraction_digits(datetime.subsec_nanosecond());
+            format!("{datetime:.precision$}")
+        }
+        CellValue::Time(time) => {
+            let precision = fraction_digits(time.subsec_nanosecond());
+            format!("{time:.precision$}")
+        }
         CellValue::Error(literal) => literal.clone(),
+    }
+}
+
+/// Preserve the source text's millisecond, microsecond or nanosecond groups.
+fn fraction_digits(nanos: i32) -> usize {
+    match nanos {
+        0 => 0,
+        n if n % 1_000_000 == 0 => 3,
+        n if n % 1_000 == 0 => 6,
+        _ => 9,
     }
 }
 
@@ -686,6 +702,26 @@ impl Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn date_keys_keep_fractional_seconds_in_groups_of_three() {
+        for (nanos, suffix) in [
+            (0, ""),
+            (500_000_000, ".500"),
+            (123_400_000, ".123400"),
+            (10, ".000000010"),
+        ] {
+            let dt = jiff::civil::date(2024, 2, 29).at(1, 2, 3, nanos);
+            assert_eq!(
+                text(&CellValue::DateTime(dt)),
+                format!("2024-02-29T01:02:03{suffix}")
+            );
+            assert_eq!(
+                text(&CellValue::Time(dt.time())),
+                format!("01:02:03{suffix}")
+            );
+        }
+    }
 
     #[test]
     fn deltas_keep_the_operands_significant_digits() {

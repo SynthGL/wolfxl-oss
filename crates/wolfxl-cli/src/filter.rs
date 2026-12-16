@@ -226,11 +226,11 @@ fn cell_text(value: &CellValue) -> Cow<'_, str> {
         CellValue::Float(float) => Cow::Owned(float.to_string()),
         CellValue::Bool(true) => Cow::Borrowed("TRUE"),
         CellValue::Bool(false) => Cow::Borrowed("FALSE"),
-        CellValue::Date(date) => Cow::Owned(date.format("%Y-%m-%d").to_string()),
+        CellValue::Date(date) => Cow::Owned(date.strftime("%Y-%m-%d").to_string()),
         CellValue::DateTime(datetime) => {
-            Cow::Owned(datetime.format("%Y-%m-%d %H:%M:%S").to_string())
+            Cow::Owned(datetime.strftime("%Y-%m-%d %H:%M:%S").to_string())
         }
-        CellValue::Time(time) => Cow::Owned(time.format("%H:%M:%S").to_string()),
+        CellValue::Time(time) => Cow::Owned(time.strftime("%H:%M:%S").to_string()),
     }
 }
 
