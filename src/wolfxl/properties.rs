@@ -26,6 +26,8 @@
 // TODO(RFC-020 follow-up): Consolidate with
 // crates/wolfxl-writer/src/emit/doc_props.rs once a third caller appears.
 
+use wolfxl_writer::emit::doc_props::current_timestamp_iso8601;
+
 const NS_CP: &str = "http://schemas.openxmlformats.org/package/2006/metadata/core-properties";
 const NS_DC: &str = "http://purl.org/dc/elements/1.1/";
 const NS_DCTERMS: &str = "http://purl.org/dc/terms/";
@@ -94,23 +96,6 @@ fn push_optional_element(out: &mut String, tag: &str, value: Option<&str>) {
     if let Some(v) = value {
         out.push_str(&format!("<{tag}>{}</{tag}>", xml_text_escape(v)));
     }
-}
-
-/// Current UTC timestamp in ISO-8601 (`2024-01-01T00:00:00Z`).
-///
-/// Honors `WOLFXL_TEST_EPOCH` for deterministic output:
-/// - `WOLFXL_TEST_EPOCH=0` → `"1970-01-01T00:00:00Z"`
-/// - any other valid integer → that Unix-epoch second
-/// - unset / invalid → `chrono::Utc::now()`
-pub(crate) fn current_timestamp_iso8601() -> String {
-    if let Ok(raw) = std::env::var("WOLFXL_TEST_EPOCH") {
-        if let Ok(secs) = raw.parse::<i64>() {
-            if let Some(dt) = chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0) {
-                return dt.format("%Y-%m-%dT%H:%M:%SZ").to_string();
-            }
-        }
-    }
-    chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
 /// Rewrite `docProps/core.xml` from a [`DocPropertiesPayload`].

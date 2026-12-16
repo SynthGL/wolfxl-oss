@@ -188,11 +188,11 @@ impl Key {
             CellValue::Int(integer) => Key::number(*integer as f64),
             CellValue::Float(float) => Key::number(*float),
             CellValue::Bool(boolean) => Key::Text(boolean.to_string()),
-            CellValue::Date(date) => Key::Text(date.format("%Y-%m-%d").to_string()),
+            CellValue::Date(date) => Key::Text(date.strftime("%Y-%m-%d").to_string()),
             CellValue::DateTime(datetime) => {
-                Key::Text(datetime.format("%Y-%m-%d %H:%M:%S").to_string())
+                Key::Text(datetime.strftime("%Y-%m-%d %H:%M:%S").to_string())
             }
-            CellValue::Time(time) => Key::Text(time.format("%H:%M:%S").to_string()),
+            CellValue::Time(time) => Key::Text(time.strftime("%H:%M:%S").to_string()),
             CellValue::Error(literal) => Key::Text(sheet.error_text(literal).to_owned()),
         }
     }

@@ -9,15 +9,15 @@
 //! past the third are ignored. Text that matches neither, or names an invalid
 //! date or time, fails openpyxl's load; here it stays a string.
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use pyo3::exceptions::PyOverflowError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDate, PyDateTime, PyDict, PyTime};
 
 enum IsoValue {
-    Date(NaiveDate),
+    Date(Date),
     Time(ClockTime),
-    DateTime(NaiveDate, ClockTime),
+    DateTime(Date, ClockTime),
     Duration {
         hours: Option<f64>,
         minutes: Option<f64>,
@@ -40,21 +40,23 @@ pub(crate) fn is_iso8601(text: &str) -> bool {
 /// The Python date, time, datetime or timedelta `text` reads as, or `None`
 /// when it reads as none of them.
 pub(crate) fn iso8601_to_py(py: Python<'_>, text: &str) -> PyResult<Option<Py<PyAny>>> {
-    use chrono::Datelike;
-
     let Some(value) = parse(text.as_bytes()) else {
         return Ok(None);
     };
     let value = match value {
-        IsoValue::Date(date) => {
-            PyDate::new(py, date.year(), date.month() as u8, date.day() as u8)?.into_any()
-        }
+        IsoValue::Date(date) => PyDate::new(
+            py,
+            i32::from(date.year()),
+            date.month() as u8,
+            date.day() as u8,
+        )?
+        .into_any(),
         IsoValue::Time(t) => {
             PyTime::new(py, t.hour, t.minute, t.second, t.microsecond, None)?.into_any()
         }
         IsoValue::DateTime(date, t) => PyDateTime::new(
             py,
-            date.year(),
+            i32::from(date.year()),
             date.month() as u8,
             date.day() as u8,
             t.hour,
@@ -177,9 +179,14 @@ fn parse_duration(text: &[u8]) -> Option<IsoValue> {
 }
 
 /// A date `datetime.date` accepts: years 1 through 9999 of the Gregorian calendar.
-fn valid_date((year, month, day): (u32, u32, u32)) -> Option<NaiveDate> {
+fn valid_date((year, month, day): (u32, u32, u32)) -> Option<Date> {
     (year >= 1).then_some(())?;
-    NaiveDate::from_ymd_opt(year as i32, month, day)
+    Date::new(
+        year.try_into().ok()?,
+        month.try_into().ok()?,
+        day.try_into().ok()?,
+    )
+    .ok()
 }
 
 /// A time `datetime.time` accepts, with no leap second.
