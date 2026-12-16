@@ -2,7 +2,8 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use pyo3::IntoPyObject;
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime};
+use jiff::civil::{DateTime, Time};
+use wolfxl_core::cell::parse_iso_date;
 
 type PyObject = Py<PyAny>;
 
@@ -54,21 +55,73 @@ pub(crate) fn cell_with_value<'py, V: IntoPyObject<'py>>(
     Ok(d.into())
 }
 
-pub(crate) fn parse_iso_date(s: &str) -> Option<NaiveDate> {
-    NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()
+pub(crate) fn parse_iso_datetime(s: &str) -> Option<DateTime> {
+    if let Some(dt) = wolfxl_core::cell::parse_iso_datetime(s.trim_end_matches('Z')) {
+        return Some(dt);
+    }
+
+    // RFC 3339 also allows a space or lowercase 't' and an explicit
+    // offset. Validate it without shifting the local wall clock to UTC.
+    let zone_at = 19 + s.get(19..)?.find(['+', '-', '−', 'Z', 'z'])?;
+    let (local, zone) = s.split_at(zone_at);
+    if !matches!(zone, "Z" | "z") {
+        let offset = zone.strip_prefix(['+', '-', '−'])?;
+        if offset.len() != 5 || offset.as_bytes()[2] != b':' {
+            return None;
+        }
+        Time::strptime("%H:%M", offset).ok()?;
+    }
+    let bytes = local.as_bytes();
+    if !bytes[0].is_ascii_digit()
+        || !matches!(bytes[10], b'T' | b't' | b' ')
+        || bytes.get(19).is_some_and(|&b| b != b'.')
+    {
+        return None;
+    }
+    let date = parse_iso_date(local.get(..10)?)?;
+    let clock = local.get(11..)?;
+    let clock = if clock.len() > 18 && clock.get(18..)?.bytes().all(|b| b.is_ascii_digit()) {
+        &clock[..18]
+    } else {
+        clock
+    };
+    Some(date.to_datetime(Time::strptime("%H:%M:%S%.f", clock).ok()?))
 }
 
-pub(crate) fn parse_iso_datetime(s: &str) -> Option<NaiveDateTime> {
-    // Try tz-aware first (RFC 3339): handles 'Z', '+HH:MM', '-HH:MM'
-    // suffixes that Python's datetime.isoformat() emits when tzinfo is
-    // set. Take the naive part (we don't carry tz through OOXML's
-    // dcterms:created — Excel itself stores naive datetimes).
-    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
-        return Some(dt.naive_local());
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expanded_years_work_for_naive_timestamps_but_not_rfc3339_offsets() {
+        let expected = jiff::civil::date(2000, 1, 1).at(12, 0, 0, 0);
+        assert_eq!(
+            parse_iso_datetime("+002000-01-01T12:00:00Z"),
+            Some(expected)
+        );
+        assert_eq!(parse_iso_datetime("+002000-01-01T12:00:00+01:00"), None);
+        assert_eq!(parse_iso_datetime("+010000-01-01T12:00:00Z"), None);
     }
-    // Fall back to naive parses for tz-naive inputs.
-    let raw = s.trim_end_matches('Z');
-    NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S")
-        .ok()
-        .or_else(|| NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S%.f").ok())
+
+    #[test]
+    fn aware_dates_preserve_wall_time_and_fraction() {
+        let expected = jiff::civil::date(2024, 2, 29).at(0, 15, 30, 123_456_789);
+        for raw in [
+            "2024-02-29T00:15:30.1234567891+05:30",
+            "2024-02-29 00:15:30.123456789-04:00",
+            "2024-02-29t00:15:30.123456789z",
+            "2024-02-29T00:15:30.123456789Z",
+        ] {
+            assert_eq!(parse_iso_datetime(raw), Some(expected));
+        }
+        for bad in [
+            "2024-02-29T00:15:30+24:00",
+            "2024-02-29T00:15:30+05",
+            "2024-02-29T00:15:3.5+05:30",
+            "+10000-01-01T00:00:00Z",
+            "-10000-01-01T00:00:00Z",
+        ] {
+            assert_eq!(parse_iso_datetime(bad), None);
+        }
+    }
 }

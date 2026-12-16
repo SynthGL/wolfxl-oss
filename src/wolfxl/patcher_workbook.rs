@@ -975,15 +975,17 @@ pub(crate) fn replace_first_occurrence(
 
 /// Returns a ZIP timestamp honoring `WOLFXL_TEST_EPOCH` when set.
 pub(crate) fn epoch_or_now() -> zip::DateTime {
-    use chrono::{Datelike, Timelike};
-    let secs = std::env::var("WOLFXL_TEST_EPOCH")
-        .ok()
-        .and_then(|s| s.parse::<i64>().ok());
-    let dt = match secs.and_then(|s| chrono::DateTime::<chrono::Utc>::from_timestamp(s, 0)) {
-        Some(d) => d,
-        None => chrono::Utc::now(),
-    };
-    let naive = dt.naive_utc();
+    use jiff::Timestamp;
+    // Modify mode accepted years -262143 through 262142 before the
+    // narrower ZIP clamp. Invalid overrides fall back to the current time.
+    let timestamp = wolfxl_writer::zip::test_epoch_override()
+        .filter(|s| (-8_334_601_228_800..8_210_266_876_800).contains(s))
+        .and_then(|s| {
+            let secs = s.clamp(Timestamp::MIN.as_second(), Timestamp::MAX.as_second());
+            Timestamp::from_second(secs).ok()
+        })
+        .unwrap_or_else(Timestamp::now);
+    let naive = jiff::tz::Offset::UTC.to_datetime(timestamp);
     let year = naive.year();
     if year < 1980 {
         return zip::DateTime::from_date_and_time(1980, 1, 1, 0, 0, 0)
