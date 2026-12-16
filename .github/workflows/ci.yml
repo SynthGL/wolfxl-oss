@@ -78,6 +78,24 @@ jobs:
             --ignore=tests/test_openpyxl_compat_oracle.py \
             --ignore=tests/test_openpyxl_corpus_runner_summary.py \
             --deselect=tests/test_calc_functions.py::TestWhitelist::test_public_formula_counts_match_whitelist
+      - name: Test the pandas engine with pandas 2.2.3 and 3.0.6
+        run: |
+          # Reuse the installed wheel and keep pandas out of the default test environment.
+          # Hashes below are for CPython 3.11 on Linux.
+          for pandas in \
+            'pandas==2.2.3 --hash=sha256:c124333816c3a9b03fbeef3a9f230ba9a737e9e5bb4060aa2107a86cc0a497fc' \
+            'pandas==3.0.6 --hash=sha256:47121f9571503f724c9b93e297ab6254ac99c77adf5e9ed085ea419fd585c258'
+          do
+            uv pip install --system --require-hashes -r - <<EOF
+          $pandas
+          numpy==2.4.2 --hash=sha256:c02ef4401a506fb60b411467ad501e1429a3487abca4664871d9ae0b46c8ba32
+          python-dateutil==2.9.0.post0 --hash=sha256:a8b2bc7bffae282281c8140a97d3aa9c14da0b136dfe83f850eea9a5f7470427
+          pytz==2025.2 --hash=sha256:5ddf76296dd8c44c26eb8f4b6f35488f3ccbf6fbbd7adee0b7262d43f0ec2f00
+          six==1.17.0 --hash=sha256:4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274
+          tzdata==2025.2 --hash=sha256:1a403fada01ff9221ca8044d701868fa132215d84beb92242d9acd2147f667a8
+          EOF
+            python -m pytest tests/test_pandas_engine.py -q
+          done
 
   test-rust:
     name: test-rust

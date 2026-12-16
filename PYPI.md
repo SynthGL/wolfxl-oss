@@ -43,7 +43,7 @@ Python 3.9 and 3.10; pip on those versions continues to resolve compatible
 | An openpyxl script is too slow | WolfXL: change `from openpyxl import ...` to `from wolfxl import ...` |
 | Fill or edit a styled template, and openpyxl drops its charts, sparklines, conditional formats, or data validation on save | WolfXL modify mode: `load_workbook(path, modify=True)` |
 | Compute formula results in Python, where openpyxl `data_only=True` returns `None` for files Excel never saved | WolfXL `calculate()` for common functions; Commercial for Excel-matched results |
-| Write a pandas DataFrame into an existing styled workbook (`to_excel` writes a new file) | WolfXL modify mode ([recipe](https://wolfxl.com/pandas-write-existing-excel-sheet?utm_source=pypi&utm_medium=registry&utm_campaign=community_commercial_2026_09)) |
+| Write a pandas DataFrame into an existing styled workbook | [Register the optional WolfXL pandas engine](https://github.com/SynthGL/wolfxl-oss#use-the-wolfxl-pandas-engine) and use `mode="a"` |
 | Only write new files, never read or edit them | XlsxWriter, or WolfXL if you also read or edit (XlsxWriter cannot open an existing file) |
 | Only read cell values, as fast as possible, into a DataFrame | python-calamine, fastexcel, or polars |
 | Render a sheet or chart to PDF or PNG on Linux without LibreOffice | WolfXL Commercial ([render](https://wolfxl.com/render-excel-python?utm_source=pypi&utm_medium=registry&utm_campaign=community_commercial_2026_09)); not in Community |

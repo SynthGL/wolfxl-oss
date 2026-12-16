@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+
+- Register the optional pandas adapter with
+  `wolfxl.pandas_engine.register_pandas_engine()` and use `engine="wolfxl"`
+  to read, write or append to `.xlsx` files with pandas 2.2 through 3.0 (#132).
+
 ### Fixed
 
 - Read large integer literals in XLSX cells and cached formula results
