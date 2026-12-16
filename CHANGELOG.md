@@ -7,6 +7,9 @@
 - Read large integer literals in XLSX cells and cached formula results
   without rounding through a floating-point number in Python (`wolfxl`
   and `wolfxl-reader`, #134). Decimal and exponent forms remain floats.
+- Preserve shared-string positions across empty and legacy entries in
+  `wolfxl` and `wolfxl-reader`. Invalid references now raise a read error
+  instead of appearing as blank cells (#133).
 
 ### Changed
 
