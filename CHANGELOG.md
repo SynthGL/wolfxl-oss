@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## 2.0.39 - 2026-12-15
+
 ### Added
 
 - Register the optional pandas adapter with
@@ -43,7 +45,9 @@
 
 ### Security
 
-- Replaced the unmaintained `chrono` dependency with `jiff` (RUSTSEC-2026-0543).
+- Replace the unmaintained `chrono` dependency with `jiff` (RUSTSEC-2026-0543, #129).
+- Update `serde_json` to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650,
+  RUSTSEC-2026-0659, #127, #129).
 
 ## 2.0.38 - 2026-11-11
 

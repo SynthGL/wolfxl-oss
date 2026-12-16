@@ -203,7 +203,7 @@ to the old workbook. For a stream, writes go directly to the stream on close.
 Install the current Community release:
 
 ```bash
-python -m pip install wolfxl==2.0.38
+python -m pip install wolfxl==2.0.39
 ```
 
 For the standalone spreadsheet inspection and analysis CLI, install a prebuilt
