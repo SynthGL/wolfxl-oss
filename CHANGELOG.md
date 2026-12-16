@@ -27,6 +27,8 @@
 - Report fingerprints for the installed `wolfxl` extension and benchmark
   harness, declared build settings, and both requested and populated column
   counts for plain rows in the openpyxl comparison (#131).
+- Resolve four Clippy warnings in the `wolfxl` and `wolfxl-reader` workbook
+  readers and tests without changing read behavior (#128).
 
 ### Security
 

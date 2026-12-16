@@ -174,7 +174,9 @@ mod tests {
             assert!(cursor.seek(SeekFrom::Current(-13)).is_err());
             assert!(owner.released.lock().unwrap().is_empty());
         }
-        assert_eq!(*owner.released.lock().unwrap(), [8..256]);
+        let released = owner.released.lock().unwrap();
+        assert_eq!(released.len(), 1);
+        assert_eq!(released[0], 8..256);
     }
 
     #[test]
