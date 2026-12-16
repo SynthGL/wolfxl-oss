@@ -21,21 +21,45 @@ APIs of both libraries in the same process environment:
 - multi-sheet workbook writes
 - full and read-only value reads, formula-text reads
 - modify-two-cells-and-save on an existing workbook
-- large-file variants (200,000 rows x 8 columns, about 1.6 million cells)
-- a separate peak-RSS pass that runs each large case in a fresh process
+- large-file variants (200,000 rows by default)
+- a separate peak-RSS pass for selected standard and large cases in fresh processes
 
-Each case reports the median of the configured rounds. The results JSON embeds
-the machine, Python, and package versions used for the run.
+Plain rows contain at most five values. The large pass requests eight columns
+by default but populates five. The JSON reports both widths: `cols` and
+`large_cols` are requested widths; `populated_plain_columns` and
+`large_populated_plain_columns` describe the fixtures. Plain-case units based
+on requested widths are not counts of populated cells.
+
+Standard timings discard one warmup per case and engine. Large cases use
+`--large-rounds` (default one) without a warmup. The RSS pass runs each case
+and engine once without a warmup. The harness sets no timeouts and does not
+clear the OS page cache. A run without a warmup is not a cold-cache test.
 
 ## Reproduce
 
+From the repository root in Bash or Zsh, start with a clean checkout, no
+existing `.venv`, Python 3.11 or newer, and Rust. Build the current checkout
+in release mode with a new Cargo target directory:
+
 ```bash
-python -m venv .bench && .bench/bin/pip install wolfxl==2.0.1 openpyxl==3.1.5
-.bench/bin/python benchmarks/benchmark_openpyxl_vs_wolfxl.py \
+python3 -m venv .venv
+. .venv/bin/activate
+python3 -m pip install maturin==1.14.1 openpyxl==3.1.5 defusedxml
+CARGO_TARGET_DIR="$PWD/.venv/bench-target" maturin develop --release --locked
+python3 benchmarks/benchmark_openpyxl_vs_wolfxl.py \
+    --build-mode release --build-reuse fresh \
     --rounds 5 \
     --output-dir /tmp/wolfxl-bench-results \
     --prefix my-run
 ```
+
+The JSON records the checkout commit and dirty state, package versions,
+workload settings, and SHA-256, size and modification time for both the
+harness and the imported WolfXL native extension. The checkout commit alone
+does not identify an installed binary. Build mode and reuse are declarations
+(default `unknown`), not detected properties. Use `--build-reuse reused`
+when rerunning without a fresh build. Keep the build command and any external
+timeout with the results.
 
 Useful options: `--case <name>[,<name>...]` runs a subset, `--no-large` skips
 the 200,000-row workloads, `--no-memory` skips the peak-RSS pass. Run with
@@ -98,11 +122,13 @@ Every run (including the discarded warmup) must finish one round within
 recorded as DNF in the raw results and listed in the chart footnotes instead
 of being silently dropped.
 
+Reuse the source build above and install the additional comparison libraries:
+
 ```bash
-.bench/bin/pip install wolfxl==2.0.26 openpyxl==3.1.5 xlsxwriter pyexcelerate \
+.venv/bin/pip install xlsxwriter pyexcelerate \
     python-calamine fastexcel pyarrow pylightxl pandas polars duckdb \
     tablib pyexcel pyexcel-xlsx xlsx2csv
-.bench/bin/python benchmarks/benchmark_python_excel_ecosystem.py \
+.venv/bin/python benchmarks/benchmark_python_excel_ecosystem.py \
     --rounds 5 --output-dir /tmp/ecosystem-results --prefix my-run
 ```
 
@@ -162,7 +188,7 @@ require rerunning the whole suite. On the *same machine, Python, and pinned
 library versions* as the committed run:
 
 ```bash
-.bench/bin/python benchmarks/benchmark_python_excel_ecosystem.py \
+.venv/bin/python benchmarks/benchmark_python_excel_ecosystem.py \
     --rounds 5 --engines new_engine --output-dir /tmp/results --prefix incr
 python benchmarks/merge_ecosystem_results.py \
     benchmarks/results/<base>.json /tmp/results/incr.json \
