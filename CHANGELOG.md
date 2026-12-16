@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Modify-mode hyperlink and comment edits now preserve their call order
+  relative to row/column inserts, deletes, and range moves instead of being
+  shifted as though every structural operation happened afterward (#125).
+
 ## 2.0.38 - 2026-11-11
 
 ### Fixed
