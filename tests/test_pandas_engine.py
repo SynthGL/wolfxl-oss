@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import os
+import stat
 import subprocess
 import sys
 from datetime import datetime
@@ -10,10 +12,32 @@ from zipfile import ZipFile
 
 import openpyxl
 import pytest
+from openpyxl.chart import BarChart, Reference
+from openpyxl.drawing.image import Image
+from PIL import Image as PILImage
 
 from wolfxl.pandas_engine import register_pandas_engine
 
 pd = pytest.importorskip("pandas", minversion="2.2")
+
+from pandas.io.excel._base import ExcelFile
+from pandas.io.excel._util import _writers
+
+
+def test_adapter_import_without_pandas():
+    script = """
+import sys
+sys.modules["pandas"] = None
+from wolfxl.pandas_engine import pandas_engine_registered, register_pandas_engine
+assert not pandas_engine_registered()
+try:
+    register_pandas_engine()
+except ImportError as exc:
+    assert "requires pandas" in str(exc)
+else:
+    raise AssertionError("registration must require pandas")
+"""
+    subprocess.run([sys.executable, "-c", script], check=True)
 
 
 def test_explicit_registration_and_community_only_install(tmp_path):
@@ -23,11 +47,13 @@ import sys
 import pandas as pd
 from pandas.io.excel._base import ExcelFile
 from pandas.io.excel._util import _writers
-from wolfxl.pandas_engine import register_pandas_engine
+from wolfxl.pandas_engine import pandas_engine_registered, register_pandas_engine
 assert importlib.util.find_spec("wolfxl_pro") is None
 assert "wolfxl" not in ExcelFile._engines
+assert not pandas_engine_registered()
 before = {k: v for k, v in sys.modules.items() if k == "openpyxl" or k.startswith("openpyxl.")}
 assert register_pandas_engine() == "wolfxl"
+assert pandas_engine_registered()
 reader, writer = ExcelFile._engines["wolfxl"], _writers["wolfxl"]
 assert register_pandas_engine() == "wolfxl"
 assert (reader, writer) == (ExcelFile._engines["wolfxl"], _writers["wolfxl"])
@@ -51,9 +77,6 @@ assert "wolfxl_pro" not in sys.modules
 
 
 def test_registration_collision_is_atomic(monkeypatch):
-    from pandas.io.excel._base import ExcelFile
-    from pandas.io.excel._util import _writers
-
     before = dict(ExcelFile._engines)
     monkeypatch.setitem(_writers, "wolfxl", object())
     with pytest.raises(RuntimeError, match="different 'wolfxl' Excel writer"):
@@ -62,10 +85,6 @@ def test_registration_collision_is_atomic(monkeypatch):
 
 
 def _template(path):
-    from openpyxl.chart import BarChart, Reference
-    from openpyxl.drawing.image import Image
-    from PIL import Image as PILImage
-
     book = openpyxl.Workbook()
     sheet = book.active
     sheet.title = "Data"
@@ -102,6 +121,33 @@ def _cells(path):
         return {sheet.title: list(sheet.values) for sheet in book}
     finally:
         book.close()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file permissions")
+def test_new_workbook_respects_umask(tmp_path):
+    path = tmp_path / "new.xlsx"
+    script = """
+import sys
+import pandas as pd
+from wolfxl.pandas_engine import register_pandas_engine
+register_pandas_engine()
+pd.DataFrame({"n": [42]}).to_excel(sys.argv[1], engine="wolfxl", index=False)
+"""
+    subprocess.run([sys.executable, "-c", script, str(path)], umask=0o027, check=True)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o640
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file permissions")
+@pytest.mark.parametrize("mode", ["w", "a"])
+def test_replacing_workbook_preserves_permissions(tmp_path, mode):
+    register_pandas_engine()
+    path = tmp_path / "shared.xlsx"
+    openpyxl.Workbook().save(path)
+    path.chmod(0o660)
+    with pd.ExcelWriter(path, engine="wolfxl", mode=mode) as writer:
+        pd.DataFrame({"n": [42]}).to_excel(writer, sheet_name="Data", index=False)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o660
+    assert _cells(path)["Data"] == [("n",), (42,)]
 
 
 @pytest.mark.parametrize("policy", ["error", "new", "replace", "overlay"])
@@ -182,8 +228,6 @@ def test_reader_preserves_headers_types_offsets_and_stream_cursor(tmp_path):
 
 
 def test_reader_excludes_chartsheets_from_names_and_indices(tmp_path):
-    from openpyxl.chart import BarChart, Reference
-
     register_pandas_engine()
     path = tmp_path / "chartsheet.xlsx"
     book = openpyxl.Workbook()

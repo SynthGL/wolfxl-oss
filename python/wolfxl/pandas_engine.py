@@ -8,11 +8,27 @@ from __future__ import annotations
 
 import io
 import os
-import sys
+import stat
 import tempfile
 from collections.abc import MutableMapping
 from pathlib import Path
 from typing import Any
+
+from wolfxl import Workbook, load_workbook
+from wolfxl.styles import Alignment, Border, Color, Font, PatternFill, Protection, Side
+from wolfxl.utils.cell import get_column_letter
+
+# Importing the adapter is allowed without pandas. Only registration requires
+# the optional dependency and its version-specific Excel protocol.
+_pandas: Any = None
+_pandas_import_error: ImportError | None = None
+try:
+    import pandas as _pandas  # type: ignore[import-not-found]
+    from pandas.io.excel import _util  # type: ignore[import-not-found]
+    from pandas.io.excel._base import BaseExcelReader, ExcelFile, ExcelWriter  # type: ignore[import-not-found]
+    from pandas.io.excel._util import register_writer, validate_freeze_panes  # type: ignore[import-not-found]
+except ImportError as exc:
+    _pandas_import_error = exc
 
 ENGINE_NAME = "wolfxl"
 _ENGINE_MARKER = "_wolfxl_pandas_engine"
@@ -21,14 +37,16 @@ _PANDAS_PROTOCOL_MAX = (3, 1)
 
 
 def _require_pandas() -> Any:
-    try:
-        import pandas  # type: ignore[import-not-found]
-    except ImportError as exc:
+    if _pandas is None:
         raise ImportError(
             "register_pandas_engine requires pandas; install it with `pip install pandas`."
-        ) from exc
-    _require_supported_pandas(pandas)
-    return pandas
+        ) from _pandas_import_error
+    _require_supported_pandas(_pandas)
+    if _pandas_import_error is not None:
+        raise RuntimeError(
+            _unsupported_pandas(_pandas, str(_pandas_import_error))
+        ) from _pandas_import_error
+    return _pandas
 
 
 def _require_supported_pandas(pandas: Any) -> None:
@@ -58,12 +76,6 @@ def _unsupported_pandas(pandas: Any, detail: str) -> str:
 
 def _engine_registry(pandas: Any) -> MutableMapping[str, Any]:
     """Return the mutable pandas Excel-reader registry, or explain why not."""
-    try:
-        from pandas.io.excel._base import ExcelFile  # type: ignore[import-not-found]
-    except ImportError as exc:
-        raise RuntimeError(
-            _unsupported_pandas(pandas, "pandas.io.excel._base.ExcelFile is missing")
-        ) from exc
     registry = getattr(ExcelFile, "_engines", None)
     if not isinstance(registry, MutableMapping):
         raise RuntimeError(
@@ -74,10 +86,6 @@ def _engine_registry(pandas: Any) -> MutableMapping[str, Any]:
 
 def _writer_registry(pandas: Any) -> MutableMapping[str, Any]:
     """Return pandas' writer registry without mutating it."""
-    try:
-        from pandas.io.excel import _util  # type: ignore[import-not-found]
-    except ImportError as exc:
-        raise RuntimeError(_unsupported_pandas(pandas, "pandas.io.excel._util is missing")) from exc
     registry = getattr(_util, "_writers", None)
     if not isinstance(registry, MutableMapping):
         raise RuntimeError(
@@ -128,9 +136,7 @@ def _cell_value(cell: Any) -> Any:
     return value
 
 
-def _reader_class(pandas: Any) -> type[Any]:
-    from pandas.io.excel._base import BaseExcelReader
-
+def _reader_class() -> type[Any]:
     class WolfxlReader(BaseExcelReader):
         _wolfxl_pandas_engine = True
 
@@ -151,13 +157,9 @@ def _reader_class(pandas: Any) -> type[Any]:
 
         @property
         def _workbook_class(self) -> type[Any]:
-            from wolfxl import Workbook
-
             return Workbook
 
         def load_workbook(self, filepath_or_buffer: Any, engine_kwargs: Any = None) -> Any:
-            from wolfxl import load_workbook
-
             return load_workbook(
                 self._source, read_only=True, data_only=True, permissive=self._permissive
             )
@@ -227,14 +229,12 @@ def register_pandas_engine() -> str:
     if registered_reader is not None and registered_writer is not None:
         return ENGINE_NAME
 
-    reader = registered_reader or _reader_class(pandas)
+    reader = registered_reader or _reader_class()
     writer = registered_writer or _writer_class()
     try:
         if registered_writer is None:
             # pandas provides no collision-aware writer API. We checked the
             # registry first, then use its required registration function.
-            from pandas.io.excel._util import register_writer  # type: ignore[import-not-found]
-
             register_writer(writer)
         if registered_reader is None:
             reader_registry[ENGINE_NAME] = reader
@@ -248,18 +248,13 @@ def register_pandas_engine() -> str:
 
 
 def pandas_engine_registered() -> bool:
-    """Return whether both WolfXL pandas engine registrations are present.
-
-    The query never imports pandas: an unimported pandas cannot hold a
-    registration.
-    """
-    if "pandas" not in sys.modules:
+    """Return whether both WolfXL pandas engine registrations are present."""
+    if _pandas_import_error is not None:
         return False
-    pandas = sys.modules["pandas"]
     try:
-        reader = _engine_registry(pandas).get(ENGINE_NAME)
-        writer = _writer_registry(pandas).get(ENGINE_NAME)
-    except (ImportError, RuntimeError):
+        reader = _engine_registry(_pandas).get(ENGINE_NAME)
+        writer = _writer_registry(_pandas).get(ENGINE_NAME)
+    except RuntimeError:
         return False
     return _registered_by_wolfxl(reader) and _registered_by_wolfxl(writer)
 
@@ -288,10 +283,16 @@ def _writer_destination(path: Any) -> tuple[str | None, Any | None]:
     raise TypeError("the 'wolfxl' pandas writer requires a .xlsx path or writable binary stream")
 
 
-def _stream_staging_path() -> str:
-    descriptor, path = tempfile.mkstemp(prefix=".wolfxl-pandas-", suffix=".xlsx")
-    os.close(descriptor)
-    return path
+def _save_path(book: Workbook, staging_path: str, destination: str) -> None:
+    try:
+        mode = os.stat(destination).st_mode
+    except FileNotFoundError:
+        # pandas opened the staging file normally (0666 subject to umask).
+        # Capture that mode before the native save can replace the file.
+        mode = os.stat(staging_path).st_mode
+    book.save(staging_path)
+    os.chmod(staging_path, stat.S_IMODE(mode))
+    os.replace(staging_path, destination)
 
 
 def _style_mapping(value: Any, label: str) -> dict[str, Any]:
@@ -301,8 +302,6 @@ def _style_mapping(value: Any, label: str) -> dict[str, Any]:
 
 
 def _color(value: Any) -> Any:
-    from wolfxl.styles import Color
-
     if isinstance(value, str):
         return Color(value)
     if isinstance(value, dict):
@@ -311,8 +310,6 @@ def _color(value: Any) -> Any:
 
 
 def _font(value: Any) -> Any:
-    from wolfxl.styles import Font
-
     aliases = {
         "sz": "size",
         "b": "bold",
@@ -331,8 +328,6 @@ def _font(value: Any) -> Any:
 
 
 def _fill(value: Any) -> Any:
-    from wolfxl.styles import PatternFill
-
     aliases = {
         "patternType": "fill_type",
         "patterntype": "fill_type",
@@ -358,8 +353,6 @@ def _fill(value: Any) -> Any:
 
 
 def _side(value: Any) -> Any:
-    from wolfxl.styles import Side
-
     if isinstance(value, str):
         return Side(style=value)
     raw = _style_mapping(value, "border side")
@@ -374,8 +367,6 @@ def _side(value: Any) -> Any:
 
 
 def _border(value: Any) -> Any:
-    from wolfxl.styles import Border
-
     raw = _style_mapping(value, "border")
     aliases = {"diagonalup": "diagonalUp", "diagonaldown": "diagonalDown"}
     kwargs = {aliases.get(key, key): item for key, item in raw.items()}
@@ -389,8 +380,6 @@ def _border(value: Any) -> Any:
 
 
 def _alignment(value: Any) -> Any:
-    from wolfxl.styles import Alignment
-
     try:
         return Alignment(**_style_mapping(value, "alignment"))
     except (TypeError, ValueError) as exc:
@@ -398,8 +387,6 @@ def _alignment(value: Any) -> Any:
 
 
 def _protection(value: Any) -> Any:
-    from wolfxl.styles import Protection
-
     try:
         return Protection(**_style_mapping(value, "protection"))
     except (TypeError, ValueError) as exc:
@@ -462,13 +449,6 @@ def _write_stream(source_path: str, destination: Any) -> None:
 
 def _writer_class() -> type[Any]:
     """Build the pandas writer class only after explicit engine registration."""
-    try:
-        from pandas.io.excel._base import ExcelWriter
-        from pandas.io.excel._util import validate_freeze_panes
-    except ImportError as exc:
-        raise RuntimeError(
-            "the installed pandas release does not expose the WolfXL ExcelWriter protocol"
-        ) from exc
 
     class WolfxlWriter(ExcelWriter):  # type: ignore[misc, valid-type]
         """Stage a bounded pandas table export through a new WolfXL workbook."""
@@ -511,19 +491,14 @@ def _writer_class() -> type[Any]:
                 raise ValueError("the 'wolfxl' pandas writer does not support engine_kwargs")
 
             destination_path, destination_stream = _writer_destination(path)
-            if destination_path is None:
-                staging_path = _stream_staging_path()
-            else:
-                descriptor, staging_path = tempfile.mkstemp(
-                    prefix=".wolfxl-records-",
-                    suffix=".xlsx",
-                    dir=Path(destination_path).absolute().parent,
-                )
-                os.close(descriptor)
+            # Keep intermediate bytes private even when the finished workbook
+            # is shared. A sibling directory keeps os.replace on one filesystem.
+            parent = Path(destination_path).absolute().parent if destination_path else None
+            self._staging_dir = tempfile.TemporaryDirectory(prefix=".wolfxl-pandas-", dir=parent)
 
             self._destination_path = destination_path
             self._destination_stream = destination_stream
-            self._staging_path: str | None = staging_path
+            self._staging_path = os.path.join(self._staging_dir.name, "workbook.xlsx")
             self._book: Any = None
             self._used_sheets: set[str] = set()
             self._failed = False
@@ -531,7 +506,7 @@ def _writer_class() -> type[Any]:
             self._published = False
             try:
                 super().__init__(
-                    staging_path,
+                    self._staging_path,
                     engine=engine,
                     date_format=date_format,
                     datetime_format=datetime_format,
@@ -541,8 +516,6 @@ def _writer_class() -> type[Any]:
                     engine_kwargs={},
                 )
                 self._if_sheet_exists = if_sheet_exists or "error"
-                from wolfxl import Workbook, load_workbook
-
                 if append:
                     source = destination_path
                     if source is None:
@@ -554,7 +527,7 @@ def _writer_class() -> type[Any]:
                 handles = getattr(self, "_handles", None)
                 if handles is not None:
                     handles.close()
-                self._cleanup_staging()
+                self._staging_dir.cleanup()
                 raise
 
         @property
@@ -612,8 +585,6 @@ def _writer_class() -> type[Any]:
                 self._cur_sheet = name
                 self._used_sheets.add(name)
                 if freeze_panes is not None:
-                    from wolfxl.utils.cell import get_column_letter
-
                     worksheet.freeze_panes = (
                         f"{get_column_letter(freeze_panes[1] + 1)}{freeze_panes[0] + 1}"
                     )
@@ -640,8 +611,6 @@ def _writer_class() -> type[Any]:
                                     worksheet.cell(row=merge_row, column=merge_column),
                                     pandas_cell.style,
                                 )
-                        from wolfxl.utils.cell import get_column_letter
-
                         worksheet.merge_cells(
                             f"{get_column_letter(column)}{row}:"
                             f"{get_column_letter(startcol + pandas_cell.mergeend + 1)}"
@@ -656,33 +625,19 @@ def _writer_class() -> type[Any]:
                 return
             if self._published:
                 return
-            staging_path = self._staging_path
-            if staging_path is None:
-                raise RuntimeError("the 'wolfxl' pandas writer staging artifact is unavailable")
             try:
                 # pandas owns only the private staging handle. Release it before
                 # the native save/replace so publication also works on Windows.
                 self._handles.close()
-                self.book.save(staging_path)
                 if self._destination_path is not None:
-                    os.replace(staging_path, self._destination_path)
-                    self._staging_path = None
+                    _save_path(self.book, self._staging_path, self._destination_path)
                 else:
-                    _write_stream(staging_path, self._destination_stream)
+                    self.book.save(self._staging_path)
+                    _write_stream(self._staging_path, self._destination_stream)
                 self._published = True
             except Exception:
                 self._failed = True
                 raise
-
-        def _cleanup_staging(self) -> None:
-            if self._staging_path is None:
-                return
-            try:
-                os.unlink(self._staging_path)
-            except FileNotFoundError:
-                pass
-            finally:
-                self._staging_path = None
 
         def close(self) -> None:
             """Publish only a successful staged workbook and never close caller streams."""
@@ -698,13 +653,11 @@ def _writer_class() -> type[Any]:
                     if handles is not None:
                         handles.close()
                 finally:
-                    if self.book is not None:
-                        try:
+                    try:
+                        if self.book is not None:
                             self.book.close()
-                        finally:
-                            self._cleanup_staging()
-                    else:
-                        self._cleanup_staging()
+                    finally:
+                        self._staging_dir.cleanup()
 
         def __exit__(
             self,

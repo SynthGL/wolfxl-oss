@@ -192,6 +192,12 @@ the entire sheet, use `replace`. For a new sheet with a unique name, use
 error. For a new workbook, use `sales.to_excel("new.xlsx", engine="wolfxl")`.
 Read cached formula results with `read_excel`; recalculate separately.
 
+For local files, use a regular file in a writable directory. On successful
+close, the writer replaces the destination with a staged workbook. Existing
+POSIX permission bits are preserved, but ownership and custom ACLs may change.
+Replacing a symlink replaces the link itself; other hard links still refer
+to the old workbook. For a stream, writes go directly to the stream on close.
+
 ## Quick start
 
 Install the current Community release:
