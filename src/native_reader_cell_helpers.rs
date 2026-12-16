@@ -16,7 +16,7 @@ use pyo3::IntoPyObjectExt;
 use wolfxl_reader::{Cell, CellDataType, CellValue};
 
 use crate::iso8601::{is_iso8601, iso8601_to_py};
-use crate::streaming::SharedStringTable;
+use crate::streaming::{integer_text_to_py, SharedStringTable};
 use crate::util::{cell_blank, cell_with_value};
 
 type PyObject = Py<PyAny>;
@@ -127,6 +127,9 @@ pub(crate) fn cell_to_dict(
                 None => cell_with_value(py, "string", s),
             }
         }
+        CellValue::String(s) if cell.data_type == CellDataType::Number => {
+            cell_with_value(py, "number", integer_text_to_py(py, s.trim())?)
+        }
         CellValue::String(s) => cell_with_value(py, "string", s),
         CellValue::SharedString(s) => cell_with_value(py, "string", strings.get_or_insert(py, s)?),
         CellValue::Number(n) if is_date_format(number_format) => {
@@ -215,7 +218,7 @@ pub(crate) fn native_data_type(
         CellDataType::Number | CellDataType::FloatNumber => {
             if matches!(cell.value, CellValue::Empty) {
                 "blank"
-            } else if is_date_format(number_format) {
+            } else if matches!(cell.value, CellValue::Number(_)) && is_date_format(number_format) {
                 "datetime"
             } else {
                 "number"
@@ -224,8 +227,11 @@ pub(crate) fn native_data_type(
     }
 }
 
-/// A string cell value, or the date or time a `t="d"` cell's text reads as.
+/// Text may carry an ISO date or a numeric literal too large for exact f64 conversion.
 fn string_to_py(py: Python<'_>, cell: &Cell, text: &str) -> PyResult<PyObject> {
+    if cell.data_type == CellDataType::Number {
+        return integer_text_to_py(py, text.trim());
+    }
     if cell.data_type == CellDataType::DateIso {
         if let Some(value) = iso8601_to_py(py, text)? {
             return Ok(value);

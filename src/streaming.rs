@@ -399,7 +399,13 @@ impl DateStyles {
                 None => Ok(value),
             };
         }
-        let serial: f64 = bound.extract()?;
+        let serial: f64 = match bound.extract() {
+            Ok(serial) => serial,
+            Err(err) if err.is_instance_of::<pyo3::exceptions::PyOverflowError>(py) => {
+                return Ok(value)
+            }
+            Err(err) => return Err(err),
+        };
         Ok(excel_serial_to_py(py, serial, self.mac_epoch)?.unwrap_or(value))
     }
 
@@ -2620,14 +2626,9 @@ fn build_cell_object(
             let Some(v) = raw_value else {
                 return Ok((py.None(), "blank"));
             };
-            if let Ok(i) = v.parse::<i64>() {
-                // Excel-stored ints: surface as int when round-trip safe.
-                return Ok((i64_to_py(py, i)?, "n"));
-            }
-            let f: f64 = v
-                .parse()
-                .map_err(|_| PyErr::new::<PyValueError, _>(format!("Bad numeric value: {v:?}")))?;
-            Ok((f64_to_py(py, f)?, "n"))
+            let number = number_text_to_py(py, v.trim().as_bytes())?
+                .ok_or_else(|| PyValueError::new_err(format!("Bad numeric value: {v:?}")))?;
+            Ok((number, "n"))
         }
         _ => {
             let tag = match t_attr {
@@ -2696,12 +2697,28 @@ fn build_formula_dict(
     Ok(d.into_any().unbind())
 }
 
+/// Let Python parse the original digits, including values outside i64.
+pub(crate) fn integer_text_to_py(py: Python<'_>, text: &str) -> PyResult<PyObjectOwned> {
+    Ok(py.get_type::<PyInt>().call1((text,))?.unbind())
+}
+
 fn number_text_to_py(py: Python<'_>, bytes: &[u8]) -> PyResult<Option<PyObjectOwned>> {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return Ok(None);
     };
     if let Ok(i) = text.parse::<i64>() {
         return Ok(Some(i64_to_py(py, i)?));
+    }
+    // An overflowing integer prefix can also start a decimal or exponent.
+    if text.len() >= 19
+        && text
+            .strip_prefix(['+', '-'])
+            .unwrap_or(text)
+            .as_bytes()
+            .iter()
+            .all(u8::is_ascii_digit)
+    {
+        return Ok(Some(integer_text_to_py(py, text)?));
     }
     if let Ok(f) = text.parse::<f64>() {
         return Ok(Some(f64_to_py(py, f)?));
