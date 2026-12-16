@@ -153,7 +153,7 @@ fn load_sst<R: Read + Seek>(zip: &mut ZipArchive<R>) -> PyResult<Vec<String>> {
             Ok(Event::Start(e)) => {
                 let name = e.local_name();
                 match name.as_ref().as_bytes() {
-                    b"si" => {
+                    b"si" | b"sstItem" => {
                         in_si = true;
                         in_rph = false;
                         current.clear();
@@ -167,10 +167,13 @@ fn load_sst<R: Read + Seek>(zip: &mut ZipArchive<R>) -> PyResult<Vec<String>> {
                     _ => {}
                 }
             }
+            Ok(Event::Empty(e)) if matches!(e.local_name().as_ref(), "si" | "sstItem") => {
+                out.push(String::new());
+            }
             Ok(Event::End(e)) => {
                 let name = e.local_name();
                 match name.as_ref().as_bytes() {
-                    b"si" => {
+                    b"si" | b"sstItem" => {
                         out.push(std::mem::take(&mut current));
                         in_si = false;
                     }
@@ -265,10 +268,13 @@ impl SharedStringTable {
         self.strings.len()
     }
 
-    /// Python `str` of entry `idx`; an index past the table reads as `""`.
+    /// Python `str` of entry `idx`, including legitimate empty entries.
     pub(crate) fn get_py(&self, py: Python<'_>, idx: usize) -> PyResult<PyObjectOwned> {
         let (Some(text), Some(slot)) = (self.strings.get(idx), self.py_strings.get(idx)) else {
-            return str_to_py(py, "");
+            return Err(PyErr::new::<PyValueError, _>(format!(
+                "shared string index {idx} out of range for table of length {}",
+                self.len()
+            )));
         };
         if let Some(cached) = slot.get(py) {
             return Ok(cached.clone_ref(py));
@@ -2663,7 +2669,7 @@ fn cached_value_to_py(
             let idx: usize = v
                 .trim()
                 .parse()
-                .map_err(|_| PyErr::new::<PyValueError, _>(format!("Bad SST index: {v:?}")))?;
+                .map_err(|_| PyErr::new::<PyValueError, _>("invalid shared string index"))?;
             sst.get_py(py, idx)
         }
         CellTypeAttr::Bool => match v.trim().parse::<i64>() {
@@ -3188,7 +3194,7 @@ mod tests {
             "<worksheet><sheetData><row r=\"1\">",
             "<c r=\"A1\" t=\"s\"><v>1</v></c><c r=\"B1\" t=\"s\"><v> 1 </v></c>",
             "<c r=\"C1\" t=\"s\"><f>X1</f><v>1</v></c></row>",
-            "<row r=\"2\"><c r=\"A2\" t=\"s\"><v>1</v></c><c r=\"B2\" t=\"s\"><v>7</v></c></row>",
+            "<row r=\"2\"><c r=\"A2\" t=\"s\"><v>1</v></c><c r=\"B2\" t=\"s\"><v>0</v></c></row>",
             "</sheetData></worksheet>",
         );
         pyo3::Python::initialize();
@@ -3196,10 +3202,8 @@ mod tests {
             let table = Arc::new(SharedStringTable::new(vec!["s0".into(), "x".repeat(4096)]));
             let expected = table.get_py(py, 1).unwrap();
             assert!(expected.bind(py).is(table.get_py(py, 1).unwrap()));
-            assert_eq!(
-                table.get_py(py, 7).unwrap().extract::<String>(py).unwrap(),
-                ""
-            );
+            let error = table.get_py(py, 7).unwrap_err();
+            assert!(error.is_instance_of::<PyValueError>(py));
 
             // Every reader sharing the table, on both values-only paths and
             // the cell path, returns the one cached object for entry 1.
@@ -3255,7 +3259,7 @@ mod tests {
             r#"<row r="2"><c r="A2"><f t="shared" ref="A2:A3" si="0">B2*2</f><v>4</v></c><c r="C2"><f t="shared" si="0"/><v>6</v></c><c r="D2" t="str"><f>"a"&amp;"b"</f><v>ab</v></c></row>"#,
             r#"<row r="3"><c r="A3" t="e"><f>1/0</f><v>#DIV/0!</v></c><c r="B3"><f>X1</f><v/></c><c r="C3"><f></f><v>7</v></c><c r="D3"><v>1&#50;3</v></c></row>"#,
             r#"<row><c><v>8</v></c><c><v>9</v></c>
-  <c r="F4" t="s"><v>99</v></c><c r="G4"><f>A1&#13;
+  <c r="F4" t="s"><v>0</v></c><c r="G4"><f>A1&#13;
 B1</f><v>0</v></c></row>"#,
             r#"<row r="6"/><row r="7"><c r="A7" t="inlineStr"><is><t>inline</t></is></c></row><row r="8"><c r="A8"><v>10</v></c></row>"#,
             r#"<row r="9"><!-- note --><c r="A9"><v>11</v></c></row><row r="10"><c r="B10"><v>bad</v></c></row>"#,
@@ -3265,6 +3269,7 @@ B1</f><v>0</v></c></row>"#,
             r#"<row r="18"><c r="A18" t="inlineStr"><is><t>a</t></is></c><c r="B18" t="inlineStr"><is><r><t>rich</t></r></is></c></row><row r="19"><c r="A19" t="inlineStr"><is><t>a</t><rPh sb="0" eb="1"><t>b</t></rPh></is></c></row>"#,
         ];
         let sheets = [
+            r#"<worksheet><sheetData><row r="4"><c r="F4" t="s"><v>99</v></c></row></sheetData></worksheet>"#.to_string(),
             format!("<worksheet><sheetData>{}</sheetData></worksheet>", rows.join("")),
             format!(
                 "<?xml version=\"1.0\"?>\n<x:worksheet xmlns:x=\"urn:x\"><x:sheetData>{}</x:sheetData></x:worksheet>",

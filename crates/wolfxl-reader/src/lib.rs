@@ -2257,6 +2257,29 @@ struct SharedStrings {
     rich_text: Vec<Option<Arc<[RichTextRun]>>>,
 }
 
+impl SharedStrings {
+    fn lookup(&self, raw: &[u8], row: u32, col: u32) -> Result<Option<(usize, &Arc<str>)>> {
+        // A missing or empty <v> is a blank cell, not a reference to entry zero.
+        if raw.is_empty() {
+            return Ok(None);
+        }
+        let idx = parse_usize_ascii(trim_ascii(raw)).ok_or_else(|| {
+            ReaderError::Xml(format!(
+                "invalid shared string index at {}",
+                row_col_to_a1(row, col)
+            ))
+        })?;
+        let text = self.values.get(idx).ok_or_else(|| {
+            ReaderError::Xml(format!(
+                "shared string index {idx} out of range for table of length {} at {}",
+                self.values.len(),
+                row_col_to_a1(row, col)
+            ))
+        })?;
+        Ok(Some((idx, text)))
+    }
+}
+
 fn resolve_named_ranges(raw_names: Vec<RawNamedRange>) -> Vec<NamedRange> {
     raw_names
         .into_iter()
@@ -2459,7 +2482,7 @@ fn parse_shared_strings_reader<R: BufRead, const RETAIN: bool>(input: R) -> Resu
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => match e.local_name().as_ref().as_bytes() {
-                b"si" => {
+                b"si" | b"sstItem" => {
                     in_si = true;
                     in_rph = false;
                     current.clear();
@@ -2490,7 +2513,7 @@ fn parse_shared_strings_reader<R: BufRead, const RETAIN: bool>(input: R) -> Resu
                 _ => {}
             },
             Ok(Event::Empty(e)) => match e.local_name().as_ref().as_bytes() {
-                b"si" if RETAIN => {
+                b"si" | b"sstItem" if RETAIN => {
                     out.values.push(Arc::from(""));
                     out.rich_text.push(None);
                 }
@@ -2500,7 +2523,7 @@ fn parse_shared_strings_reader<R: BufRead, const RETAIN: bool>(input: R) -> Resu
                 _ => {}
             },
             Ok(Event::End(e)) => match e.local_name().as_ref().as_bytes() {
-                b"si" => {
+                b"si" | b"sstItem" => {
                     if RETAIN {
                         out.values.push(Arc::from(current.as_str()));
                         out.rich_text.push(saw_r.then(|| runs.drain(..).collect()));
@@ -6839,11 +6862,6 @@ impl ValueCellBuilder {
     }
 
     fn finish(self, shared_strings: &SharedStrings) -> Result<ValueCell> {
-        let shared_string_idx = if self.data_type == CellDataType::SharedString {
-            parse_usize_ascii(trim_ascii(&self.value_text))
-        } else {
-            None
-        };
         let float_text = self.data_type == CellDataType::Number
             && number_text_is_float(if self.fast_number.is_some() {
                 &self.fast_number_text[..self.fast_number_text_len as usize]
@@ -6851,9 +6869,9 @@ impl ValueCellBuilder {
                 &self.value_text
             });
         let value = match self.data_type {
-            CellDataType::SharedString => shared_string_idx
-                .and_then(|i| shared_strings.values.get(i).cloned())
-                .map(CellValue::SharedString)
+            CellDataType::SharedString => shared_strings
+                .lookup(&self.value_text, self.row, self.col)?
+                .map(|(_, text)| CellValue::SharedString(Arc::clone(text)))
                 .unwrap_or(CellValue::Empty),
             CellDataType::InlineString => {
                 if self.inline_text.is_empty() && !self.inline_present {
@@ -7047,23 +7065,22 @@ impl CellBuilder {
         if self.inline_current_run.is_some() {
             self.end_inline_run();
         }
-        let shared_string_idx = if self.data_type == CellDataType::SharedString {
-            self.value_text.trim().parse::<usize>().ok()
+        let shared_string = if self.data_type == CellDataType::SharedString {
+            shared_strings.lookup(self.value_text.as_bytes(), self.row, self.col)?
         } else {
             None
         };
         let rich_text = match self.data_type {
-            CellDataType::SharedString => shared_string_idx
-                .and_then(|idx| shared_strings.rich_text.get(idx).cloned().flatten()),
+            CellDataType::SharedString => shared_string
+                .and_then(|(idx, _)| shared_strings.rich_text.get(idx).cloned().flatten()),
             CellDataType::InlineString if self.inline_saw_r => Some(Arc::from(self.inline_runs)),
             _ => None,
         };
         let float_text = self.data_type == CellDataType::Number
             && number_text_is_float(self.value_text.as_bytes());
         let value = match self.data_type {
-            CellDataType::SharedString => shared_string_idx
-                .and_then(|i| shared_strings.values.get(i).cloned())
-                .map(CellValue::SharedString)
+            CellDataType::SharedString => shared_string
+                .map(|(_, text)| CellValue::SharedString(Arc::clone(text)))
                 .unwrap_or(CellValue::Empty),
             CellDataType::InlineString => {
                 if self.inline_text.is_empty() && !self.inline_present {
@@ -7474,6 +7491,10 @@ fn trim_ascii(mut value: &[u8]) -> &[u8] {
 }
 
 fn parse_usize_ascii(value: &[u8]) -> Option<usize> {
+    let value = value.strip_prefix(b"+").unwrap_or(value);
+    if value.is_empty() {
+        return None;
+    }
     let mut out = 0usize;
     for byte in value {
         if !byte.is_ascii_digit() {
@@ -7614,6 +7635,13 @@ mod tests {
     const XLSX_BYTES: &[u8] = include_bytes!("../../../tests/fixtures/sprint_kappa_smoke.xlsx");
 
     fn shared_string_package(sst: &str) -> Vec<u8> {
+        package_with_strings(
+            sst,
+            r#"<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData></worksheet>"#,
+        )
+    }
+
+    fn package_with_strings(sst: &str, sheet: &str) -> Vec<u8> {
         use std::io::Write;
         let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for (name, xml) in [
@@ -7625,10 +7653,7 @@ mod tests {
                 "xl/_rels/workbook.xml.rels",
                 r#"<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#,
             ),
-            (
-                "xl/worksheets/sheet1.xml",
-                r#"<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData></worksheet>"#,
-            ),
+            ("xl/worksheets/sheet1.xml", sheet),
             ("xl/sharedStrings.xml", sst),
         ] {
             archive
@@ -7724,6 +7749,55 @@ mod tests {
 
     fn sst_texts(values: &[Arc<str>]) -> Vec<&str> {
         values.iter().map(|value| &**value).collect()
+    }
+
+    #[test]
+    fn shared_string_slots_and_blank_references_stay_distinct() {
+        let strings =
+            "<sst><si><t>first</t></si><si/><sstItem/><sstItem><r><t>last</t></r></sstItem></sst>";
+        let xml = r#"<worksheet><sheetData><row r="1">
+            <c r="A1" t="s"/><c r="B1" t="s"><v/></c>
+            <c r="C1" t="s"><v>1</v></c><c r="D1" t="s"><v> 3 </v></c>
+        </row></sheetData></worksheet>"#;
+        let bytes = package_with_strings(strings, xml);
+        let book = NativeXlsxBook::open_owned_bytes_permissive(bytes, false).unwrap();
+        let sheet = book.worksheet("Data").unwrap();
+        let values = book.worksheet_value_cells("Data").unwrap();
+        assert_eq!(
+            sst_texts(book.shared_strings().unwrap()),
+            ["first", "", "", "last"]
+        );
+        let expected = [
+            CellValue::Empty,
+            CellValue::Empty,
+            CellValue::String(String::new()),
+            CellValue::String("last".into()),
+        ];
+        for (i, value) in expected.iter().enumerate() {
+            assert_eq!(&sheet.cells[i].value, value);
+            assert_eq!(&values[i].value, value);
+        }
+        assert!(sheet.cells[2].rich_text.is_none());
+        assert_eq!(sheet.cells[3].rich_text.as_ref().unwrap()[0].text, "last");
+    }
+
+    #[test]
+    fn invalid_shared_string_references_report_the_cell() {
+        for index in ["1", "-1", "18446744073709551616"] {
+            let xml = format!(
+                r#"<worksheet><sheetData><row r="2"><c r="B2" t="s"><v>{index}</v></c></row></sheetData></worksheet>"#
+            );
+            let bytes = package_with_strings("<sst><si/></sst>", &xml);
+            let book = NativeXlsxBook::open_owned_bytes_permissive(bytes, false).unwrap();
+            for error in [
+                book.worksheet("Data").unwrap_err(),
+                book.worksheet_value_cells("Data").unwrap_err(),
+            ] {
+                let message = error.to_string();
+                assert!(message.contains("shared string index"), "{message}");
+                assert!(message.contains("B2"), "{message}");
+            }
+        }
     }
 
     #[test]
