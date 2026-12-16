@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import openpyxl
 import pytest
 
 from wolfxl import Workbook
@@ -28,8 +29,6 @@ class TestPageSetupDefaults:
 
 class TestPageSetupValidation:
     def test_integer_strings_reach_the_saved_sheet_as_numbers(self, tmp_path):
-        import openpyxl
-
         book = Workbook()
         setup = book.active.page_setup
         setup.paper_size = "9"
