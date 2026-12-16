@@ -10,6 +10,9 @@
 - Preserve shared-string positions across empty and legacy entries in
   `wolfxl` and `wolfxl-reader`. Invalid references now raise a read error
   instead of appearing as blank cells (#133).
+- Accept integer strings for numeric page setup properties in `wolfxl`.
+  Reject non-integer numbers and out-of-range values at assignment, before
+  replacing a valid setting (#130).
 
 ### Changed
 
