@@ -137,7 +137,7 @@ class TestWorksheetSheetView:
         wb = Workbook()
         ws = wb.active
         ws.set_printer_settings(ws.PAPERSIZE_A4, ws.ORIENTATION_LANDSCAPE)
-        assert ws.page_setup.paperSize == ws.PAPERSIZE_A4
+        assert ws.page_setup.paperSize == int(ws.PAPERSIZE_A4)
         assert ws.page_setup.orientation == ws.ORIENTATION_LANDSCAPE
 
 
