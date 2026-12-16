@@ -37,7 +37,7 @@ python -m pip install wolfxl
 | An openpyxl script is too slow | WolfXL: change the import ([Switch from openpyxl](#switch-from-openpyxl)) |
 | Fill or edit a styled template, and openpyxl drops its charts, sparklines, conditional formats, or data validation on save | WolfXL modify mode ([Edit an existing workbook](#edit-an-existing-workbook)) |
 | Compute formula results in Python, where openpyxl `data_only=True` returns `None` for files Excel never saved | WolfXL `calculate()` for common functions; Commercial for Excel-matched results |
-| Write a pandas DataFrame into an existing styled workbook (`to_excel` writes a new file) | WolfXL modify mode ([recipe](https://wolfxl.com/pandas-write-existing-excel-sheet?utm_source=github&utm_medium=readme&utm_campaign=problem_pages_2026_09)) |
+| Write a pandas DataFrame into an existing styled workbook | [Use the WolfXL pandas engine](#use-the-wolfxl-pandas-engine) with `mode="a"` |
 | Only write new files, never read or edit them | XlsxWriter, or WolfXL if you also read or edit (XlsxWriter cannot open an existing file) |
 | Only read cell values, as fast as possible, into a DataFrame | python-calamine, fastexcel, or polars |
 | Render a sheet or chart to PDF or PNG on Linux without LibreOffice | WolfXL Commercial ([render](https://wolfxl.com/render-excel-python?utm_source=github&utm_medium=readme&utm_campaign=problem_pages_2026_09)); not in Community |
@@ -167,6 +167,30 @@ import openpyxl
 ```
 
 Step-by-step guide: [openpyxl migration](https://wolfxl.com/openpyxl-migration).
+
+## Use the WolfXL pandas engine
+
+With pandas 2.2 through 3.0, register the optional engine once per process.
+Use `engine="wolfxl"` explicitly, without replacing openpyxl. For example,
+to update cells in an existing local `.xlsx` file:
+
+```python
+import pandas as pd
+from wolfxl.pandas_engine import register_pandas_engine
+
+register_pandas_engine()
+sales = pd.DataFrame({"region": ["North", "South"], "sales": [1200, 950]})
+with pd.ExcelWriter("report.xlsx", engine="wolfxl", mode="a", if_sheet_exists="overlay") as writer:
+    sales.to_excel(writer, sheet_name="Sales", index=False)
+
+result = pd.read_excel("report.xlsx", sheet_name="Sales", engine="wolfxl")
+```
+
+With `overlay`, cells outside the written range remain in place. To replace
+the entire sheet, use `replace`. For a new sheet with a unique name, use
+`new`. By default, writing to an existing sheet in append mode raises an
+error. For a new workbook, use `sales.to_excel("new.xlsx", engine="wolfxl")`.
+Read cached formula results with `read_excel`; recalculate separately.
 
 ## Quick start
 
