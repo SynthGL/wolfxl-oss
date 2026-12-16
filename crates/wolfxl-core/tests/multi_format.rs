@@ -227,7 +227,7 @@ fn independently_authored_reader_fixtures_keep_their_sparse_coordinates() {
         ));
         assert!(
             matches!(values.get_at_address("E3").unwrap().value, CellValue::Date(date)
-            if date == chrono::NaiveDate::from_ymd_opt(2024, 2, 29).unwrap())
+            if date == jiff::civil::date(2024, 2, 29))
         );
         if extension == "ods" {
             assert!(matches!(

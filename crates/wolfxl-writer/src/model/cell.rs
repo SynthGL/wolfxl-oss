@@ -3,9 +3,9 @@
 /// The value stored in a single spreadsheet cell, pre-serialization.
 ///
 /// This is distinct from [`wolfxl_core::CellValue`] (the read-path type).
-/// The read type carries calamine-parsed dates as `NaiveDate`/`NaiveDateTime`;
+/// The read type carries dates as `jiff::civil::Date` or `jiff::civil::DateTime`;
 /// the write type carries only the f64 Excel serial because that's what
-/// OOXML actually stores. Conversion from a chrono date to a serial happens
+/// OOXML actually stores. Conversion from a civil date to a serial happens
 /// via [`crate::model::date::to_excel_serial`] before the value reaches
 /// [`WriteCellValue::DateSerial`].
 #[derive(Debug, Clone, PartialEq)]

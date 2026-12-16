@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import gc
+import hashlib
 import json
 import os
 import platform
@@ -25,6 +26,7 @@ import openpyxl
 import wolfxl
 from openpyxl.styles import Font as OpenpyxlFont
 from openpyxl.styles import PatternFill as OpenpyxlPatternFill
+from wolfxl import _rust
 from wolfxl.styles import Font as WolfxlFont
 from wolfxl.styles import PatternFill as WolfxlPatternFill
 
@@ -1340,12 +1342,21 @@ def operation_comparison_rows(
     return rows
 
 
+def _file_identity(path: Path) -> dict[str, Any]:
+    with path.open("rb") as stream:
+        stat = os.fstat(stream.fileno())
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    return {"sha256": digest, "bytes": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+
+
 def metadata(rounds: int) -> dict[str, Any]:
     return {
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "git_commit": git_value(["rev-parse", "HEAD"]),
         "git_branch": git_value(["rev-parse", "--abbrev-ref", "HEAD"]),
         "git_dirty": git_dirty(),
+        "harness": _file_identity(Path(__file__)),
+        "wolfxl_binary": _file_identity(Path(_rust.__file__)),
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "processor": platform.processor(),
@@ -1354,24 +1365,30 @@ def metadata(rounds: int) -> dict[str, Any]:
         "wolfxl_version": wolfxl.__version__,
         "openpyxl_version": openpyxl.__version__,
         "rounds": rounds,
+        "warmup_rounds": 1,
+        "large_warmup_rounds": 0,
+        "memory_pass_policy": "one fresh process per case and engine, single run, no warmup",
+        "round_budget_seconds": None,
+        "overall_timeout_seconds": None,
+        "os_page_cache": "uncontrolled",
         "pid": os.getpid(),
     }
 
 
 def git_value(args: list[str]) -> str | None:
+    if not (ROOT / ".git").exists():
+        return None
     try:
-        return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
-    except Exception:
+        return subprocess.check_output(
+            ["git", *args], cwd=ROOT, text=True, stderr=subprocess.DEVNULL
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
         return None
 
 
 def git_dirty() -> bool | None:
-    try:
-        return bool(
-            subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT, text=True).strip()
-        )
-    except Exception:
-        return None
+    status = git_value(["status", "--porcelain"])
+    return None if status is None else bool(status)
 
 
 def cpu_brand() -> str | None:
@@ -1587,6 +1604,14 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--sheet-rows", type=int, default=1_000)
     parser.add_argument("--sheet-count", type=int, default=5)
     parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument(
+        "--build-mode", choices=("release", "debug", "unknown"), default="unknown",
+        help="Declared build mode of the installed WolfXL extension.",
+    )
+    parser.add_argument(
+        "--build-reuse", choices=("fresh", "reused", "unknown"), default="unknown",
+        help="Declare whether the installed extension was built fresh or reused.",
+    )
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
     parser.add_argument("--prefix", default=None)
     parser.add_argument(
@@ -1650,6 +1675,7 @@ def main() -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
     prefix = args.prefix or datetime.now(timezone.utc).strftime("%Y-%m-%d-baseline")
     case_filter = selected_cases(args.cases)
+    run_metadata = metadata(args.rounds)
 
     def include_case(case: str) -> bool:
         return case_filter is None or case in case_filter
@@ -2223,10 +2249,15 @@ def main() -> None:
 
     phase_comparisons = phase_comparison_rows(results)
     payload = {
-        "metadata": metadata(args.rounds),
+        "metadata": run_metadata,
         "parameters": {
+            "build_mode": args.build_mode,
+            "build_reuse": args.build_reuse,
+            "memory": args.memory,
             "cases": sorted(case_filter) if case_filter else None,
             "rows": args.rows,
+            "populated_plain_columns": len(plain_row(1, args.cols)),
+            "large_populated_plain_columns": len(plain_row(1, args.large_cols)) if args.large else None,
             "cols": args.cols,
             "small_rows": args.small_rows,
             "wide_rows": args.wide_rows,

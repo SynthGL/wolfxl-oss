@@ -561,15 +561,13 @@ pub fn ymd_from_serial(serial: f64) -> (i32, u32, u32) {
     // 1900-02-29 → adjust by subtracting 1 for any serial > 60.
     let days_since_1900 = if serial > 60 { serial - 2 } else { serial - 1 };
     // Compute Gregorian date from days since 1900-01-01.
-    // 1900-01-01 corresponds to chrono day = 730486 in proleptic
-    // Gregorian; we compute by hand to avoid the chrono dep.
     let (y, m, d) = days_to_ymd(days_since_1900);
     (y, m, d)
 }
 
 /// Days since 1900-01-01 → (year, month, day).
 fn days_to_ymd(days: i64) -> (i32, u32, u32) {
-    // Use Howard Hinnant's date algorithms (chrono convert: civil_from_days).
+    // Use Howard Hinnant's civil_from_days algorithm.
     // Days from 1970-01-01 = days - 25567 (since 1900-01-01 is 25567 days
     // before 1970-01-01? Actually it's exactly 25567 days). Let me adjust
     // via the standard "days from civil 0000-03-01" calc.

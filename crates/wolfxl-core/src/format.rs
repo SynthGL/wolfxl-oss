@@ -121,9 +121,9 @@ pub fn format_cell(cell: &Cell) -> String {
         (CellValue::String(s), _) => s.clone(),
         (CellValue::Bool(b), _) => if *b { "TRUE" } else { "FALSE" }.to_string(),
         (CellValue::Error(e), _) => e.clone(),
-        (CellValue::Date(d), _) => d.format("%Y-%m-%d").to_string(),
-        (CellValue::DateTime(dt), _) => dt.format("%Y-%m-%d %H:%M:%S").to_string(),
-        (CellValue::Time(t), _) => t.format("%H:%M:%S").to_string(),
+        (CellValue::Date(d), _) => d.strftime("%Y-%m-%d").to_string(),
+        (CellValue::DateTime(dt), _) => dt.strftime("%Y-%m-%d %H:%M:%S").to_string(),
+        (CellValue::Time(t), _) => t.strftime("%H:%M:%S").to_string(),
 
         (CellValue::Int(n), FormatCategory::Currency) => {
             format_currency(*n as f64, 2, currency_symbol(number_format))

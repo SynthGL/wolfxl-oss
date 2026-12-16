@@ -188,8 +188,8 @@ pub struct DocProperties {
 
     /// If `None`, the emitter uses the current wall-clock time (or the
     /// `WOLFXL_TEST_EPOCH` override for deterministic output).
-    pub created: Option<chrono::NaiveDateTime>,
-    pub modified: Option<chrono::NaiveDateTime>,
+    pub created: Option<jiff::civil::DateTime>,
+    pub modified: Option<jiff::civil::DateTime>,
 
     /// Company / application metadata shown in `docProps/app.xml`.
     pub company: Option<String>,

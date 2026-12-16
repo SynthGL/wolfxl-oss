@@ -2,6 +2,30 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Read large integer literals in XLSX cells and cached formula results
+  without rounding through a floating-point number in Python (`wolfxl`
+  and `wolfxl-reader`, #134). Decimal and exponent forms remain floats.
+- Preserve shared-string positions across empty and legacy entries in
+  `wolfxl` and `wolfxl-reader`. Invalid references now raise a read error
+  instead of appearing as blank cells (#133).
+- Accept integer strings for numeric page setup properties in `wolfxl`.
+  Reject non-integer numbers and out-of-range values at assignment, before
+  replacing a valid setting (#130).
+
+### Changed
+
+- Breaking change in `wolfxl-core` 0.10.0: `CellValue::Date`, `CellValue::DateTime`
+  and `CellValue::Time` now hold `jiff::civil::Date`, `DateTime` and `Time`.
+- Report fingerprints for the installed `wolfxl` extension and benchmark
+  harness, declared build settings, and both requested and populated column
+  counts for plain rows in the openpyxl comparison (#131).
+
+### Security
+
+- Replaced the unmaintained `chrono` dependency with `jiff` (RUSTSEC-2026-0543).
+
 ## 2.0.38 - 2026-11-11
 
 ### Fixed
