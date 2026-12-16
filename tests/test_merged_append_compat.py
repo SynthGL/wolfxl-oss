@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import copy
 from pathlib import Path
 
 import openpyxl
@@ -120,4 +121,25 @@ def test_modify_mode_delete_rows_then_append_starts_at_row_1(tmp_path: Path) -> 
 
     check = openpyxl.load_workbook(out)
     assert [check.active.cell(r, 1).value for r in range(1, 3)] == ["x1", "x2"]
+    check.close()
+
+
+def test_modify_mode_format_patch_accepts_float_font_size(tmp_path: Path) -> None:
+    base = tmp_path / "base.xlsx"
+    wb0 = Workbook()
+    ws0 = wb0.active
+    ws0["A1"] = "style"
+    ws0["A1"].font = Font(name="等线", size=11)
+    wb0.save(str(base))
+
+    wb = load_workbook(base)
+    ws = wb.active
+    ws["A2"] = "added"
+    ws["A2"].font = copy(ws["A1"].font)
+    out = tmp_path / "modified.xlsx"
+    wb.save(str(out))
+
+    check = openpyxl.load_workbook(out)
+    assert check.active["A2"].value == "added"
+    assert check.active["A2"].font.sz == 11
     check.close()
