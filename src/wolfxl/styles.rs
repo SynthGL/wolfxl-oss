@@ -38,7 +38,7 @@ pub struct FontSpec {
     pub underline: bool,
     pub strikethrough: bool,
     pub name: Option<String>,
-    pub size: Option<String>,      // points as written to <sz val>, e.g. "11" or "10.5"
+    pub size: Option<String>, // points as written to <sz val>, e.g. "11" or "10.5"
     pub color_rgb: Option<String>, // "FFRRGGBB"
 }
 
@@ -812,6 +812,8 @@ mod tests {
         assert_eq!(xf_idx, 2);
         assert!(updated.contains("<cellXfs count=\"3\">"));
         assert!(updated.contains("<numFmt numFmtId=\"164\" formatCode=\"yyyy-mm-dd\"/>"));
-        assert!(updated.contains("numFmtId=\"164\" fontId=\"0\" fillId=\"0\" borderId=\"0\" applyNumberFormat=\"1\""));
+        assert!(updated.contains(
+            "numFmtId=\"164\" fontId=\"0\" fillId=\"0\" borderId=\"0\" applyNumberFormat=\"1\""
+        ));
     }
 }
