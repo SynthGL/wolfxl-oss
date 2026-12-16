@@ -1,18 +1,32 @@
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
-from scripts.benchmark_openpyxl_vs_wolfxl import (
+from wolfxl import _rust
+
+from benchmarks.benchmark_openpyxl_vs_wolfxl import (
     build_openpyxl_formula,
     build_openpyxl_styled_phased,
     build_wolfxl_styled_phased,
     memory_comparison_rows,
+    metadata,
     operation_comparison_rows,
     phase_comparison_rows,
     read_wolfxl_formulas,
     selected_cases,
     write_markdown,
 )
+
+
+def test_metadata_identifies_installed_binary_and_harness_without_paths() -> None:
+    report = metadata(rounds=1)
+    harness = Path(__file__).resolve().parents[1] / "benchmarks" / "benchmark_openpyxl_vs_wolfxl.py"
+    for key, path in (("wolfxl_binary", Path(_rust.__file__)), ("harness", harness)):
+        stat = path.stat()
+        with path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        assert report[key] == {"sha256": digest, "bytes": stat.st_size, "mtime_ns": stat.st_mtime_ns}
 
 
 def test_selected_cases_accepts_repeated_and_comma_separated_values() -> None:
