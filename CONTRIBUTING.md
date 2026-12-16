@@ -60,8 +60,9 @@ certifies, under clause (b) of the certificate, that the contribution was
 received under the project's MIT license, as content pushed to a licensed
 repository is under
 [GitHub's Terms of Service, section D.6](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service#6-contributions-under-repository-license).
-The merge commit credits you with a `Co-authored-by` trailer. Signing your own
-commits is still the faster route to a merge.
+Before merging, the maintainer checks that the merge commit still credits you,
+either as its author or with a `Co-authored-by` trailer the maintainer adds.
+Signing your own commits is still the faster route to a merge.
 
 ## Development setup
 
