@@ -91,7 +91,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyWorkbookBytes {
 impl AsRef<[u8]> for PyWorkbookBytes {
     fn as_ref(&self) -> &[u8] {
         match &*self.0 {
-            Owner::Bytes(bytes) => &**bytes,
+            Owner::Bytes(bytes) => bytes,
             Owner::Mapped { buffer, .. } => {
                 let len = buffer.len_bytes();
                 if len == 0 {

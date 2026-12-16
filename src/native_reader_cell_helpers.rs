@@ -21,6 +21,12 @@ use crate::util::{cell_blank, cell_with_value};
 
 type PyObject = Py<PyAny>;
 
+/// Unlinked shared strings by `Arc<str>` address; each entry keeps its `Arc` alive.
+type UnlinkedStrings = HashMap<usize, (Arc<str>, Py<PyString>)>;
+
+/// Rich-text run strings by run-slice address; each entry keeps its runs alive.
+type RichRunStrings = HashMap<usize, (Arc<[wolfxl_reader::RichTextRun]>, Vec<Py<PyString>>)>;
+
 /// Workbook-scoped Python `str` objects for shared-string cell values, so
 /// every native read of one shared-string table entry returns the same `str`.
 ///
@@ -34,8 +40,8 @@ type PyObject = Py<PyAny>;
 #[derive(Default)]
 pub(crate) struct SharedStringCache {
     linked: OnceCell<LinkedTable>,
-    unlinked: RefCell<HashMap<usize, (Arc<str>, Py<PyString>)>>,
-    rich_runs: RefCell<HashMap<usize, (Arc<[wolfxl_reader::RichTextRun]>, Vec<Py<PyString>>)>>,
+    unlinked: RefCell<UnlinkedStrings>,
+    rich_runs: RefCell<RichRunStrings>,
 }
 
 struct LinkedTable {
@@ -159,7 +165,7 @@ pub(crate) fn cell_to_plain(
 ) -> PyResult<PyObject> {
     if !data_only {
         if let Some(formula) = &cell.formula {
-            return Ok(ensure_formula_prefix(formula).into_py_any(py)?);
+            return ensure_formula_prefix(formula).into_py_any(py);
         }
     }
     match &cell.value {
@@ -231,7 +237,7 @@ fn string_to_py(py: Python<'_>, cell: &Cell, text: &str) -> PyResult<PyObject> {
             return Ok(value);
         }
     }
-    Ok(text.into_py_any(py)?)
+    text.into_py_any(py)
 }
 
 pub(crate) fn ensure_formula_prefix(formula: &str) -> String {
@@ -253,10 +259,10 @@ pub(crate) fn number_to_py(py: Python<'_>, value: f64, float_text: bool) -> PyRe
     if !float_text && value.is_finite() && value.fract() == 0.0 {
         let int_value = value as i64;
         if int_value as f64 == value {
-            return Ok(int_value.into_py_any(py)?);
+            return int_value.into_py_any(py);
         }
     }
-    Ok(value.into_py_any(py)?)
+    value.into_py_any(py)
 }
 
 pub(crate) fn formula_to_py(py: Python<'_>, formula: &str) -> PyResult<PyObject> {
