@@ -125,3 +125,27 @@ def test_modified_number_format_edit_preserves_cell_styles(tmp_path: Path) -> No
     wb.close()
 
     _assert_styled(path, "0.00")
+
+
+def test_modified_date_write_keeps_unfilled_cell_unfilled(tmp_path: Path) -> None:
+    from openpyxl.styles import Border, Side
+
+    path = tmp_path / "unfilled-date.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Here"
+    ws["A1"] = "placeholder"
+    ws["A1"].border = Border(left=Side(style="thin"), bottom=Side(style="thin"))
+    wb.save(path)
+
+    wb = wolfxl.load_workbook(path, modify=True)
+    wb["Here"]["A1"] = dt.date(2026, 12, 17)
+    wb.save(path)
+    wb.close()
+
+    back = openpyxl.load_workbook(path)
+    cell = back["Here"]["A1"]
+    assert cell.number_format == "yyyy-mm-dd"
+    assert cell.fill.fill_type is None
+    assert cell.border.left.style == "thin"
+    assert cell.border.bottom.style == "thin"
