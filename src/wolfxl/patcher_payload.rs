@@ -72,6 +72,15 @@ pub(crate) fn dict_to_format_spec(d: &Bound<'_, PyDict>) -> PyResult<FormatSpec>
         });
     }
 
+    let locked = extract_bool(d, "locked")?;
+    let hidden = extract_bool(d, "hidden")?;
+    if locked.is_some() || hidden.is_some() {
+        spec.protection = Some(styles::ProtectionSpec {
+            locked: locked.unwrap_or(true),
+            hidden: hidden.unwrap_or(false),
+        });
+    }
+
     Ok(spec)
 }
 

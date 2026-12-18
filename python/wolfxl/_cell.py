@@ -892,6 +892,7 @@ class Cell:
 
             current_format = self.number_format
             if not current_format or not is_date_format(current_format):
+                self._hydrate_style_components_for_edit()
                 self._number_format = get_time_format(type(value))
                 self._mark_format_dirty()
             return value
@@ -907,6 +908,7 @@ class Cell:
 
             current_format = self.number_format
             if not current_format or not is_date_format(current_format):
+                self._hydrate_style_components_for_edit()
                 self._number_format = get_time_format(type(value))
                 self._mark_format_dirty()
             return value
@@ -1261,6 +1263,7 @@ class Cell:
                 "are read-only in WolfXL. Transcribe to .xlsx before editing styles."
             )
         self._ensure_style_slots()
+        self._hydrate_style_components_for_edit()
         setattr(self, storage_attr, value)
         if storage_attr == "_border":
             self._border_authored = True
@@ -1501,6 +1504,25 @@ class Cell:
         if self._number_format is _UNSET and _worksheet_is_known_unmerged(self._ws):
             self._number_format = number_format
         return True
+
+    def _hydrate_style_components_for_edit(self) -> None:
+        """Cache all lazy style components before a partial style edit."""
+        self._ensure_style_slots()
+        wb = self._rust_workbook()
+        if wb is None or getattr(wb, "_rust_reader", None) is None:
+            return
+        if self._font is _UNSET:
+            self._font = self._read_font()
+        if self._fill is _UNSET:
+            self._fill = self._read_fill()
+        if self._border is _UNSET:
+            self._border = self._read_border()
+        if self._alignment is _UNSET:
+            self._alignment = self._read_alignment()
+        if self._protection is _UNSET:
+            self._protection = self._read_protection()
+        if self._number_format is _UNSET:
+            self._number_format = self._read_number_format()
 
     def _read_border(self) -> Border:
         wb = self._rust_workbook()

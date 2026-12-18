@@ -65,3 +65,63 @@ def test_timezone_aware_datetime_is_rejected(tmp_path: Path) -> None:
     with pytest.raises(TypeError, match="timezones"):
         wb.save(path)
     wb.close()
+
+
+def _make_styled_workbook(path: Path) -> None:
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Protection, Side
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Here"
+    cell = ws["A1"]
+    cell.value = "placeholder"
+    cell.font = Font(name="Arial", bold=True, color="FFFF0000")
+    cell.fill = PatternFill(fill_type="solid", fgColor="FFFFFF00")
+    cell.border = Border(
+        left=Side(style="thin", color="FF000000"),
+        top=Side(style="thin", color="FF000000"),
+    )
+    cell.alignment = Alignment(horizontal="center", vertical="center")
+    cell.protection = Protection(locked=False, hidden=True)
+    wb.save(path)
+
+
+def _assert_styled(path: Path, number_format: str) -> None:
+    back = openpyxl.load_workbook(path)
+    cell = back["Here"]["A1"]
+    assert cell.number_format == number_format
+    assert cell.font.name == "Arial"
+    assert cell.font.bold is True
+    assert cell.font.color.rgb == "FFFF0000"
+    assert cell.fill.fill_type == "solid"
+    assert cell.fill.fgColor.rgb == "FFFFFF00"
+    assert cell.border.left.style == "thin"
+    assert cell.border.top.style == "thin"
+    assert cell.alignment.horizontal == "center"
+    assert cell.alignment.vertical == "center"
+    assert cell.protection.locked is False
+    assert cell.protection.hidden is True
+
+
+def test_modified_date_write_preserves_cell_styles(tmp_path: Path) -> None:
+    path = tmp_path / "styled-dates.xlsx"
+    _make_styled_workbook(path)
+
+    wb = wolfxl.load_workbook(path, modify=True)
+    wb["Here"]["A1"] = dt.date(2026, 12, 17)
+    wb.save(path)
+    wb.close()
+
+    _assert_styled(path, "yyyy-mm-dd")
+
+
+def test_modified_number_format_edit_preserves_cell_styles(tmp_path: Path) -> None:
+    path = tmp_path / "styled-format.xlsx"
+    _make_styled_workbook(path)
+
+    wb = wolfxl.load_workbook(path, modify=True)
+    wb["Here"]["A1"].number_format = "0.00"
+    wb.save(path)
+    wb.close()
+
+    _assert_styled(path, "0.00")
