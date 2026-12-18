@@ -83,6 +83,13 @@ pub struct AlignmentSpec {
     pub text_rotation: u32,
 }
 
+/// Cell protection specification.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct ProtectionSpec {
+    pub locked: bool,
+    pub hidden: bool,
+}
+
 /// Full format spec for a cell — used to find-or-create a style.
 #[derive(Debug, Clone, Default)]
 pub struct FormatSpec {
@@ -90,6 +97,7 @@ pub struct FormatSpec {
     pub fill: Option<FillSpec>,
     pub border: Option<BorderSpec>,
     pub alignment: Option<AlignmentSpec>,
+    pub protection: Option<ProtectionSpec>,
     pub number_format: Option<String>,
 }
 
@@ -297,6 +305,7 @@ pub fn xf_to_xml(
     apply_fill: bool,
     apply_border: bool,
     apply_number_format: bool,
+    protection: Option<&ProtectionSpec>,
 ) -> String {
     let mut attrs = format!(
         "numFmtId=\"{num_fmt_id}\" fontId=\"{font_id}\" fillId=\"{fill_id}\" borderId=\"{border_id}\""
@@ -313,6 +322,8 @@ pub fn xf_to_xml(
     if apply_number_format {
         attrs.push_str(" applyNumberFormat=\"1\"");
     }
+
+    let mut children: Vec<String> = Vec::new();
 
     if let Some(align) = alignment {
         let mut align_attrs = Vec::new();
@@ -332,14 +343,25 @@ pub fn xf_to_xml(
             align_attrs.push(format!("textRotation=\"{}\"", align.text_rotation));
         }
         if !align_attrs.is_empty() {
-            return format!(
-                "<xf {attrs} applyAlignment=\"1\"><alignment {}/></xf>",
-                align_attrs.join(" ")
-            );
+            attrs.push_str(" applyAlignment=\"1\"");
+            children.push(format!("<alignment {}/>", align_attrs.join(" ")));
         }
     }
 
-    format!("<xf {attrs}/>")
+    if let Some(prot) = protection {
+        attrs.push_str(" applyProtection=\"1\"");
+        children.push(format!(
+            "<protection locked=\"{}\" hidden=\"{}\"/>",
+            if prot.locked { "1" } else { "0" },
+            if prot.hidden { "1" } else { "0" }
+        ));
+    }
+
+    if children.is_empty() {
+        format!("<xf {attrs}/>")
+    } else {
+        format!("<xf {attrs}>{}</xf>", children.join(""))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -670,6 +692,7 @@ pub fn apply_format_spec(xml: &str, spec: &FormatSpec) -> (String, u32) {
         spec.fill.is_some(),
         spec.border.is_some(),
         spec.number_format.is_some(),
+        spec.protection.as_ref(),
     );
     let (xml, xf_index) = inject_into_section(&xml, "cellXfs", &xf_xml);
 
@@ -790,10 +813,21 @@ mod tests {
             wrap_text: true,
             ..Default::default()
         };
-        let xf = xf_to_xml(0, 0, 0, 0, Some(&align), false, false, false, false);
+        let xf = xf_to_xml(0, 0, 0, 0, Some(&align), false, false, false, false, None);
         assert!(xf.contains("applyAlignment=\"1\""));
         assert!(xf.contains("horizontal=\"center\""));
         assert!(xf.contains("wrapText=\"1\""));
+    }
+
+    #[test]
+    fn test_xf_with_protection() {
+        let prot = ProtectionSpec {
+            locked: false,
+            hidden: true,
+        };
+        let xf = xf_to_xml(0, 0, 0, 0, None, false, false, false, false, Some(&prot));
+        assert!(xf.contains("applyProtection=\"1\""));
+        assert!(xf.contains("<protection locked=\"0\" hidden=\"1\"/>"));
     }
 
     #[test]

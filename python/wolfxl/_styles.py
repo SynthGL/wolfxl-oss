@@ -534,6 +534,8 @@ class PatternFill(_TreeMixin):
         if self.fgColor is None:
             return None
         if isinstance(self.fgColor, Color):
+            if self.fgColor.type == "rgb" and self.fgColor.rgb in (None, "00000000"):
+                return None
             return self.fgColor.to_hex()
         raw = str(self.fgColor).lstrip("#")
         if len(raw) == 8:
