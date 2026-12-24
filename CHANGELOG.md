@@ -24,6 +24,9 @@
 - Save double and accounting underlines on loaded workbooks instead of raising
   `TypeError`, and escape font names such as `A&B`, which left the saved file
   unreadable.
+- Save every property of a font, fill, border or alignment you assign on a
+  loaded workbook. Patterns became solid fills, theme colors became black, and
+  gradients, shrink-to-fit, reading order and other properties were dropped.
 
 ### Changed
 

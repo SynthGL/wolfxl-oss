@@ -10,7 +10,15 @@ from pathlib import Path
 
 import openpyxl
 import pytest
-from openpyxl.styles import Alignment, Border, Font, NamedStyle, PatternFill, Protection, Side
+from openpyxl.styles import (
+    Alignment,
+    Border,
+    Font,
+    NamedStyle,
+    PatternFill,
+    Protection,
+    Side,
+)
 from openpyxl.styles.colors import Color
 
 import wolfxl
@@ -179,6 +187,100 @@ def test_unused_new_style_is_saved_once(book: Path) -> None:
     assert saved.named_styles == ["Normal", "House", "R&D <mine>"]
     assert saved.active["A1"].style == "R&D <mine>"
     assert saved.active["A1"].font.b
+
+
+_FULL_PARTS = {
+    "pattern-fill": lambda s, color: (
+        "fill",
+        s.PatternFill("lightGrid", fgColor=color(theme=5, tint=0.4), bgColor=color(indexed=10)),
+    ),
+    "automatic-fill": lambda s, color: ("fill", s.PatternFill("gray125")),
+    "gradient-fill": lambda s, color: (
+        "fill",
+        s.GradientFill(degree=45, stop=(color(theme=4), color(rgb="FF0000FF"))),
+    ),
+    "font": lambda s, color: (
+        "font",
+        s.Font(
+            name="A&B",
+            size=10.5,
+            charset=238,
+            family=10,
+            outline=True,
+            shadow=True,
+            condense=True,
+            extend=True,
+            vertAlign="superscript",
+            scheme="minor",
+            color=color(theme=4, tint=-0.25),
+        ),
+    ),
+    "border": lambda s, color: (
+        "border",
+        s.Border(
+            left=s.Side("thin", color=color(theme=6, tint=0.5)),
+            right=s.Side(),
+            top=s.Side(),
+            bottom=s.Side(),
+            diagonal=s.Side("dashed", color=color(indexed=12)),
+            diagonalUp=True,
+            outline=False,
+        ),
+    ),
+    "shrink": lambda s, color: ("alignment", s.Alignment(shrink_to_fit=True)),
+    "text-direction": lambda s, color: (
+        "alignment",
+        s.Alignment(horizontal="distributed", readingOrder=2, justifyLastLine=True),
+    ),
+}
+
+
+@pytest.mark.parametrize("build", _FULL_PARTS.values(), ids=_FULL_PARTS)
+def test_every_property_of_a_part_survives(book: Path, tmp_path: Path, build: object) -> None:
+    out, expected = tmp_path / "out.xlsx", tmp_path / "expected.xlsx"
+    part, value = build(wxs, wxs.Color)
+    wb = wolfxl.load_workbook(book, modify=True)
+    wb.add_named_style(wxs.NamedStyle(name="Mine", **{part: value}))
+    ws = wb.active
+    ws["A1"].style = "Mine"
+    ws["A2"].style = "House"
+    setattr(ws["A2"], part, value)
+    setattr(ws["A3"], part, value)
+    wb.save(out)
+    reference = openpyxl.Workbook()
+    setattr(reference.active["A1"], *build(openpyxl.styles, Color))
+    reference.save(expected)
+
+    want = repr(getattr(openpyxl.load_workbook(expected).active["A1"], part))
+    saved = openpyxl.load_workbook(out).active
+    for coord in ("A1", "A2", "A3"):
+        assert repr(getattr(saved[coord], part)) == want, coord
+
+
+@MODES
+def test_style_changed_after_a_save_over_the_source(book: Path, modify: bool) -> None:
+    def style_tables() -> list[int]:
+        with zipfile.ZipFile(book) as package:
+            xml = package.read("xl/styles.xml").decode()
+        return [xml.count(tag) for tag in ("<font>", "<fill>", "<cellStyle ")]
+
+    wb = wolfxl.load_workbook(book, modify=modify)
+    style = _mine()
+    wb.add_named_style(style)
+    wb.active["A1"].style = style.name
+    wb.save(book)
+    before = style_tables()
+    wb.save(book)
+    assert style_tables() == before
+
+    style.font = wxs.Font(name="Courier", italic=True)
+    wb.active["A3"].style = style.name
+    wb.save(book)
+    saved = openpyxl.load_workbook(book)
+    assert saved.named_styles == ["Normal", "House", style.name]
+    assert (saved.active["A3"].font.name, saved.active["A3"].font.i) == ("Courier", True)
+    assert saved.active["A3"].number_format == "0.00"
+    assert saved.active["A1"].font.name == "Arial"
 
 
 @MODES

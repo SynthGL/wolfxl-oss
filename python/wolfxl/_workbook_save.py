@@ -482,7 +482,7 @@ def save_modify_mode(wb: Any, filename: str) -> None:
     if wb._properties_dirty:  # noqa: SLF001
         wb._flush_properties_to_patcher()  # noqa: SLF001
     wb._flush_defined_names_to_patcher()  # noqa: SLF001
-    flush_named_styles(wb._added_named_styles, wb._rust_patcher)  # noqa: SLF001
+    flush_named_styles(wb, wb._rust_patcher)  # noqa: SLF001
     # Workbook-level security also targets workbook.xml and must precede
     # sheet-scoped patch queues.
     if wb._pending_security_update:  # noqa: SLF001

@@ -5,7 +5,6 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySequence};
 
 use super::conditional_formatting::{CfRuleKind, CfRulePatch, CfvoPatch, ColorScaleStop, DxfPatch};
-use super::styles;
 use super::styles::FormatSpec;
 use wolfxl_writer::parse::workbook_security::{
     FileSharingSpec, WorkbookProtectionSpec, WorkbookSecurity,
@@ -13,149 +12,15 @@ use wolfxl_writer::parse::workbook_security::{
 use wolfxl_writer::rich_text::{InlineFontProps, RichTextRun};
 
 pub(crate) fn dict_to_format_spec(d: &Bound<'_, PyDict>) -> PyResult<FormatSpec> {
-    let mut spec = FormatSpec::default();
-
-    let bold = extract_bool(d, "bold")?;
-    let italic = extract_bool(d, "italic")?;
-    let underline = match d.get_item("underline")? {
-        Some(v) => match v.extract::<bool>() {
-            Ok(on) => on.then(|| "single".to_string()),
-            Err(_) => Some(v.extract::<String>()?),
-        },
-        None => None,
-    };
-    let strikethrough = extract_bool(d, "strikethrough")?;
-    let font_name = extract_str(d, "font_name")?;
-    let font_size = extract_font_size(d, "font_size")?;
-    let font_color = extract_str(d, "font_color")?;
-
-    if bold.is_some()
-        || italic.is_some()
-        || underline.is_some()
-        || strikethrough.is_some()
-        || font_name.is_some()
-        || font_size.is_some()
-        || font_color.is_some()
-    {
-        spec.font = Some(styles::FontSpec {
-            bold: bold.unwrap_or(false),
-            italic: italic.unwrap_or(false),
-            underline,
-            strikethrough: strikethrough.unwrap_or(false),
-            name: font_name,
-            size: font_size,
-            color_rgb: font_color.map(|c| normalize_color(&c)),
-        });
-    }
-
-    if let Some(color) = extract_str(d, "bg_color")? {
-        spec.fill = Some(styles::FillSpec {
-            pattern_type: "solid".to_string(),
-            fg_color_rgb: Some(normalize_color(&color)),
-        });
-    }
-
-    spec.number_format = extract_str(d, "number_format")?;
-
-    let horizontal = extract_str(d, "horizontal")?.or(extract_str(d, "h_align")?);
-    let vertical = extract_str(d, "vertical")?.or(extract_str(d, "v_align")?);
-    let wrap_text = extract_bool(d, "wrap_text")?.or(extract_bool(d, "wrap")?);
-    let indent = extract_u32(d, "indent")?;
-    let text_rotation = extract_u32(d, "text_rotation")?.or(extract_u32(d, "rotation")?);
-
-    if horizontal.is_some()
-        || vertical.is_some()
-        || wrap_text.is_some()
-        || indent.is_some()
-        || text_rotation.is_some()
-    {
-        spec.alignment = Some(styles::AlignmentSpec {
-            horizontal,
-            vertical,
-            wrap_text: wrap_text.unwrap_or(false),
-            indent: indent.unwrap_or(0),
-            text_rotation: text_rotation.unwrap_or(0),
-        });
-    }
-
-    let locked = extract_bool(d, "locked")?;
-    let hidden = extract_bool(d, "hidden")?;
-    if locked.is_some() || hidden.is_some() {
-        spec.protection = Some(styles::ProtectionSpec {
-            locked: locked.unwrap_or(true),
-            hidden: hidden.unwrap_or(false),
-        });
-    }
-
-    spec.replace = extract_bool(d, "replace_style")?.unwrap_or(false);
-    spec.named_style = extract_str(d, "named_style")?;
-    if let Some(cleared) = d.get_item("cleared")? {
-        for part in cleared.extract::<Vec<String>>()? {
-            match part.as_str() {
-                "font" => spec.font = Some(Default::default()),
-                "fill" => spec.fill = Some(Default::default()),
-                "alignment" => spec.alignment = Some(Default::default()),
-                "number_format" => spec.number_format = Some("General".to_string()),
-                "border" => spec.border = Some(Default::default()),
-                "protection" => {
-                    spec.protection = Some(styles::ProtectionSpec {
-                        locked: true,
-                        hidden: false,
-                    })
-                }
-                _ => {
-                    return Err(PyValueError::new_err(format!(
-                        "unknown style part {part:?}"
-                    )))
-                }
-            }
-        }
-    }
-
-    Ok(spec)
-}
-
-pub(crate) fn dict_to_border_spec(d: &Bound<'_, PyDict>) -> PyResult<styles::BorderSpec> {
-    fn extract_side(d: &Bound<'_, PyDict>, key: &str) -> PyResult<(styles::BorderSideSpec, bool)> {
-        if let Some(side) = d.get_item(key)? {
-            if let Ok(sd) = side.cast::<PyDict>() {
-                let style = extract_str(sd, "style")?;
-                let color = extract_str(sd, "color")?.map(|c| normalize_color(&c));
-                return Ok((
-                    styles::BorderSideSpec {
-                        style,
-                        color_rgb: color,
-                    },
-                    true,
-                ));
-            }
-        }
-        Ok((styles::BorderSideSpec::default(), false))
-    }
-
-    let (left, _) = extract_side(d, "left")?;
-    let (right, _) = extract_side(d, "right")?;
-    let (top, _) = extract_side(d, "top")?;
-    let (bottom, _) = extract_side(d, "bottom")?;
-    let (diag_up, has_up) = extract_side(d, "diagonal_up")?;
-    let (diag_down, has_down) = extract_side(d, "diagonal_down")?;
-
-    let (diagonal, diagonal_up, diagonal_down) = if has_down {
-        (diag_down, has_up, true)
-    } else if has_up {
-        (diag_up, true, false)
-    } else {
-        (styles::BorderSideSpec::default(), false, false)
-    };
-
-    Ok(styles::BorderSpec {
-        left,
-        right,
-        top,
-        bottom,
-        diagonal,
-        diagonal_up,
-        diagonal_down,
+    Ok(FormatSpec {
+        replace: extract_bool(d, "replace_style")?.unwrap_or(false),
+        named_style: extract_str(d, "named_style")?,
+        font: extract_str(d, "font")?,
+        fill: extract_str(d, "fill")?,
+        border: extract_str(d, "border")?,
+        alignment: extract_str(d, "alignment")?,
+        protection: extract_str(d, "protection")?,
+        number_format: extract_str(d, "number_format")?,
     })
 }
 
@@ -521,25 +386,6 @@ pub(crate) fn extract_bool(d: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<
 
 pub(crate) fn extract_u32(d: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<u32>> {
     d.get_item(key)?.map(|v| v.extract::<u32>()).transpose()
-}
-
-/// Font size in points, formatted for `<sz val>`. openpyxl stores sizes as
-/// floats (`11.0` after load, `10.5` for half points); Rust's `Display` writes
-/// whole values without a fraction, so `11.0` becomes `"11"` and `10.5` stays.
-fn extract_font_size(d: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<String>> {
-    let Some(v) = d.get_item(key)? else {
-        return Ok(None);
-    };
-    if v.is_none() {
-        return Ok(None);
-    }
-    let size = v.extract::<f64>()?;
-    if !size.is_finite() || size < 0.0 {
-        return Err(PyValueError::new_err(
-            "font_size must be a non-negative finite number",
-        ));
-    }
-    Ok(Some(size.to_string()))
 }
 
 pub(crate) fn extract_f64(d: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<f64>> {

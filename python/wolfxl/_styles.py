@@ -96,6 +96,14 @@ def _bool_attr(value: bool | None) -> str | None:
     return "1" if value else "0"
 
 
+def _number_attr(value: float) -> str:
+    """Format a number as openpyxl does: ``11.0`` becomes ``"11"``."""
+    number = float(value)
+    if not 0 <= number < float("inf"):
+        raise ValueError(f"expected a non-negative finite number, got {value!r}")
+    return f"{number:.16g}"
+
+
 def _argb(value: Color | str | None) -> str | None:
     if value is None:
         return None
@@ -471,9 +479,18 @@ class Font(_TreeMixin):
         node = Element(tagname or self.tagname)
         if self.name is not None:
             SubElement(node, "name").set("val", self.name)
+        if self.charset is not None:
+            SubElement(node, "charset").set("val", str(self.charset))
         if self.family is not None:
-            SubElement(node, "family").set("val", str(self.family).rstrip("0").rstrip("."))
-        for attr, tag in ((self.bold, "b"), (self.italic, "i"), (self.strike, "strike")):
+            SubElement(node, "family").set("val", _number_attr(self.family))
+        for attr, tag in (
+            (self.bold, "b"),
+            (self.italic, "i"),
+            (self.strike, "strike"),
+            (self.outline, "outline"),
+            (self.shadow, "shadow"),
+            (self.condense, "condense"),
+        ):
             if attr:
                 child = SubElement(node, tag)
                 child.set("val", "1")
@@ -482,9 +499,11 @@ class Font(_TreeMixin):
             color = self.color if isinstance(self.color, Color) else Color(rgb=_argb(self.color))
             for key, value in color:
                 child.set(key, value)
+        if self.extend:
+            SubElement(node, "extend").set("val", "1")
         if self.size is not None:
-            SubElement(node, "sz").set("val", str(self.size))
-        if self.underline is not None:
+            SubElement(node, "sz").set("val", _number_attr(self.size))
+        if self.underline:
             child = SubElement(node, "u")
             if self.underline not in {True, "single"}:
                 child.set("val", str(self.underline))
@@ -679,7 +698,8 @@ class Side(_TreeMixin):
         if self.style is not None:
             node.set("style", self.style)
         if self.color is not None:
-            node.append(Color(rgb=_argb(self.color)).to_tree("color"))
+            color = self.color if isinstance(self.color, Color) else Color(rgb=_argb(self.color))
+            node.append(color.to_tree("color"))
         return node
 
     @classmethod
@@ -771,7 +791,7 @@ class Border(_TreeMixin):
             node.set("outline", "0")
         for name in ("left", "right", "top", "bottom", "diagonal"):
             side = getattr(self, name)
-            if side is not None and side != Side():
+            if side is not None:
                 node.append(side.to_tree(name))
         return node
 
@@ -873,7 +893,7 @@ class Alignment(_TreeMixin):
             "indent": str(self.indent) if self.indent else None,
             "relativeIndent": str(self.relativeIndent) if self.relativeIndent else None,
             "justifyLastLine": _bool_attr(self.justifyLastLine),
-            "readingOrder": str(self.readingOrder) if self.readingOrder else None,
+            "readingOrder": _number_attr(self.readingOrder) if self.readingOrder else None,
         }
         for key, value in attrs.items():
             if value is not None:

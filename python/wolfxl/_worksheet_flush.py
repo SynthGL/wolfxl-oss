@@ -31,15 +31,7 @@ def flush_worksheet(ws: Worksheet) -> None:
             ws._materialize_append_buffer()  # noqa: SLF001
         if ws._bulk_writes:  # noqa: SLF001
             ws._materialize_bulk_writes()  # noqa: SLF001
-        ws._flush_to_patcher(  # noqa: SLF001
-            patcher,
-            python_value_to_payload,
-            font_to_format_dict,
-            fill_to_format_dict,
-            alignment_to_format_dict,
-            border_to_rust_dict,
-            protection_to_format_dict,
-        )
+        ws._flush_to_patcher(patcher, python_value_to_payload)  # noqa: SLF001
     elif writer is not None:
         ws._flush_to_writer(  # noqa: SLF001
             writer,
