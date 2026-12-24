@@ -281,12 +281,66 @@ impl<'a> FormatPlan<'a> {
 ///
 /// Attribute order, the other attributes, and child elements are kept.
 fn clone_xf(source: &str, num_fmt_id: u32) -> Result<String, EditError> {
-    let (tag, self_closing, tag_end) = first_tag(source)?;
     let id = num_fmt_id.to_string();
     let overrides = [("numFmtId", id.as_str()), ("applyNumberFormat", "1")];
-    let mut out = render_start_tag(&tag, &overrides, self_closing)?;
+    edit_xf(source, &overrides, None, None)
+}
+
+/// Copy of `source` (one `<xf>` element) with attribute `overrides` applied.
+///
+/// `alignment` and `protection` replace the child element of that name when
+/// given; an empty string removes it. Every other attribute and child is kept.
+pub fn edit_xf(
+    source: &str,
+    overrides: &[(&str, &str)],
+    alignment: Option<&str>,
+    protection: Option<&str>,
+) -> Result<String, EditError> {
+    let (tag, self_closing, tag_end) = first_tag(source)?;
+    if alignment.is_none() && protection.is_none() {
+        let mut out = render_start_tag(&tag, overrides, self_closing)?;
+        if !self_closing {
+            out.push_str(&source[tag_end..]);
+        }
+        return Ok(out);
+    }
+
+    let mut kept_alignment = "";
+    let mut kept_protection = "";
+    let mut others = String::new();
     if !self_closing {
-        out.push_str(&source[tag_end..]);
+        let mut reader = XmlReader::from_str(source);
+        reader.read_event().map_err(styles_error)?;
+        loop {
+            let start = reader.buffer_position() as usize;
+            let child = match reader.read_event().map_err(styles_error)? {
+                Event::Start(child) => {
+                    reader.read_to_end(child.name()).map_err(styles_error)?;
+                    child
+                }
+                Event::Empty(child) => child,
+                Event::End(_) | Event::Eof => break,
+                _ => continue,
+            };
+            let text = &source[start..reader.buffer_position() as usize];
+            match child.local_name().into_inner() {
+                "alignment" => kept_alignment = text,
+                "protection" => kept_protection = text,
+                _ => others.push_str(text),
+            }
+        }
+    }
+    // CT_Xf is a sequence: alignment, protection, extLst.
+    let children = [
+        alignment.unwrap_or(kept_alignment),
+        protection.unwrap_or(kept_protection),
+        others.as_str(),
+    ]
+    .concat();
+    let mut out = render_start_tag(&tag, overrides, children.is_empty())?;
+    if !children.is_empty() {
+        out.push_str(&children);
+        out.push_str(&format!("</{}>", tag.name().into_inner()));
     }
     Ok(out)
 }

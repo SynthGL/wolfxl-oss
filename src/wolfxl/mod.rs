@@ -2352,11 +2352,13 @@ impl XlsxPatcher {
         // --- Phase 1 / 2: Styles + cell patches ---
         // One batch per cell-patch epoch; Phase 3 writes the first and the
         // structural phase writes each later batch right before its op.
-        let (mut styles_xml, sheet_cell_batches) =
-            patcher_cells::build_sheet_cell_patches_phase(self, &mut zip)?;
-        let (first_cell_batch, later_cell_batches) = sheet_cell_batches
-            .split_first()
-            .expect("cell patch batches include the open epoch");
+        // Both resolve format edits against the sheet they are writing to and
+        // add the resulting styles to `styles_xml`.
+        let mut cell_batches = patcher_cells::build_sheet_cell_edits_phase(self)?.into_iter();
+        let first_cell_batch = cell_batches
+            .next()
+            .expect("cell edit batches include the open epoch");
+        let mut styles_xml: Option<String> = None;
 
         // --- Phase 2.5: Build <dataValidations> blocks from queued DV
         // patches (RFC-025).  Each queued sheet gets exactly one
@@ -2735,15 +2737,10 @@ impl XlsxPatcher {
             first_cell_batch,
             &save.local_blocks,
             &autofilter_hidden_rows,
+            &mut styles_xml,
             &mut save.file_patches,
             &mut zip,
         )?;
-
-        // Add styles.xml patch if modified
-        if let Some(ref sxml) = styles_xml {
-            save.file_patches
-                .insert("xl/styles.xml".to_string(), sxml.as_bytes().to_vec());
-        }
 
         // --- Phase 2.5q: Workbook security (Sprint Ο Pod 1D / RFC-058) ---
         //
@@ -2856,10 +2853,29 @@ impl XlsxPatcher {
         if !self.queued_structural_ops.is_empty() {
             patcher_structural::apply_structural_ops_phase(
                 self,
-                later_cell_batches,
+                cell_batches,
+                &mut styles_xml,
                 &mut save.file_patches,
                 &mut zip,
             )?;
+        }
+
+        // Add styles.xml patch if modified
+        if let Some(sxml) = styles_xml {
+            let path = patcher_workbook::stylesheet_path(&mut zip)?;
+            if patcher_workbook::source_zip_has_entry(&mut zip, &path) {
+                save.file_patches.insert(path, sxml.into_bytes());
+            } else {
+                self.file_adds.insert(path, sxml.into_bytes());
+                patcher_workbook::ensure_workbook_part_metadata(
+                    self,
+                    &mut save.file_patches,
+                    &mut zip,
+                    "styles.xml",
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml",
+                    wolfxl_rels::rt::STYLES,
+                )?;
+            }
         }
 
         // --- Phase 2.8: calcChain.xml rebuild (Sprint Θ Pod-C3) ---

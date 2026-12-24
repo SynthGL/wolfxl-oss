@@ -21,19 +21,70 @@ from wolfxl.xml.functions import Element, SubElement, localname
 # construction. Indexes 64 and 65 are the "system foreground" and
 # "system background" slots; openpyxl maps them to the same defaults.
 COLOR_INDEX: tuple[str, ...] = (
-    "00000000", "00FFFFFF", "00FF0000", "0000FF00", "000000FF",
-    "00FFFF00", "00FF00FF", "0000FFFF", "00000000", "00FFFFFF",
-    "00FF0000", "0000FF00", "000000FF", "00FFFF00", "00FF00FF",
-    "0000FFFF", "00800000", "00008000", "00000080", "00808000",
-    "00800080", "00008080", "00C0C0C0", "00808080", "009999FF",
-    "00993366", "00FFFFCC", "00CCFFFF", "00660066", "00FF8080",
-    "000066CC", "00CCCCFF", "00000080", "00FF00FF", "00FFFF00",
-    "0000FFFF", "00800080", "00800000", "00008080", "000000FF",
-    "0000CCFF", "00CCFFFF", "00CCFFCC", "00FFFF99", "0099CCFF",
-    "00FF99CC", "00CC99FF", "00FFCC99", "003366FF", "0033CCCC",
-    "0099CC00", "00FFCC00", "00FF9900", "00FF6600", "00666699",
-    "00969696", "00003366", "00339966", "00003300", "00333300",
-    "00993300", "00993366", "00333399", "00333333",
+    "00000000",
+    "00FFFFFF",
+    "00FF0000",
+    "0000FF00",
+    "000000FF",
+    "00FFFF00",
+    "00FF00FF",
+    "0000FFFF",
+    "00000000",
+    "00FFFFFF",
+    "00FF0000",
+    "0000FF00",
+    "000000FF",
+    "00FFFF00",
+    "00FF00FF",
+    "0000FFFF",
+    "00800000",
+    "00008000",
+    "00000080",
+    "00808000",
+    "00800080",
+    "00008080",
+    "00C0C0C0",
+    "00808080",
+    "009999FF",
+    "00993366",
+    "00FFFFCC",
+    "00CCFFFF",
+    "00660066",
+    "00FF8080",
+    "000066CC",
+    "00CCCCFF",
+    "00000080",
+    "00FF00FF",
+    "00FFFF00",
+    "0000FFFF",
+    "00800080",
+    "00800000",
+    "00008080",
+    "000000FF",
+    "0000CCFF",
+    "00CCFFFF",
+    "00CCFFCC",
+    "00FFFF99",
+    "0099CCFF",
+    "00FF99CC",
+    "00CC99FF",
+    "00FFCC99",
+    "003366FF",
+    "0033CCCC",
+    "0099CC00",
+    "00FFCC00",
+    "00FF9900",
+    "00FF6600",
+    "00666699",
+    "00969696",
+    "00003366",
+    "00339966",
+    "00003300",
+    "00333300",
+    "00993300",
+    "00993366",
+    "00333399",
+    "00333333",
     "00000000",  # 64 - system foreground
     "00FFFFFF",  # 65 - system background
 )
@@ -469,7 +520,9 @@ class Font(_TreeMixin):
             elif name == "charset" and value is not None:
                 kwargs["charset"] = int(value)
             elif name == "u":
-                kwargs["underline"] = "single" if value is None and "val" not in child.attrib else value
+                kwargs["underline"] = (
+                    "single" if value is None and "val" not in child.attrib else value
+                )
             elif name == "vertAlign":
                 kwargs["vertAlign"] = value
             elif name == "scheme":
@@ -534,6 +587,10 @@ class PatternFill(_TreeMixin):
         if self.fgColor is None:
             return None
         if isinstance(self.fgColor, Color):
+            # ``PatternFill()`` holds the default color but draws nothing. With a
+            # pattern the same color is black: ``Color(rgb="000000")``.
+            if self.patternType is None and self.fgColor == Color():
+                return None
             return self.fgColor.to_hex()
         raw = str(self.fgColor).lstrip("#")
         if len(raw) == 8:
@@ -551,10 +608,14 @@ class PatternFill(_TreeMixin):
         if self.patternType is not None:
             inner.set("patternType", self.patternType)
         if self.fgColor != Color():
-            color = self.fgColor if isinstance(self.fgColor, Color) else Color(rgb=_argb(self.fgColor))
+            color = (
+                self.fgColor if isinstance(self.fgColor, Color) else Color(rgb=_argb(self.fgColor))
+            )
             inner.append(_color_lxml_tree(color, "fgColor"))
         if self.bgColor != Color():
-            color = self.bgColor if isinstance(self.bgColor, Color) else Color(rgb=_argb(self.bgColor))
+            color = (
+                self.bgColor if isinstance(self.bgColor, Color) else Color(rgb=_argb(self.bgColor))
+            )
             inner.append(_color_lxml_tree(color, "bgColor"))
         return outer
 
@@ -890,7 +951,9 @@ Alignment.__signature__ = _inspect.Signature(
         _inspect.Parameter("shrinkToFit", _inspect.Parameter.POSITIONAL_OR_KEYWORD, default=None),
         _inspect.Parameter("indent", _inspect.Parameter.POSITIONAL_OR_KEYWORD, default=0),
         _inspect.Parameter("relativeIndent", _inspect.Parameter.POSITIONAL_OR_KEYWORD, default=0),
-        _inspect.Parameter("justifyLastLine", _inspect.Parameter.POSITIONAL_OR_KEYWORD, default=None),
+        _inspect.Parameter(
+            "justifyLastLine", _inspect.Parameter.POSITIONAL_OR_KEYWORD, default=None
+        ),
         _inspect.Parameter("readingOrder", _inspect.Parameter.POSITIONAL_OR_KEYWORD, default=0),
         _inspect.Parameter("text_rotation", _inspect.Parameter.POSITIONAL_OR_KEYWORD, default=None),
         _inspect.Parameter("wrap_text", _inspect.Parameter.POSITIONAL_OR_KEYWORD, default=None),

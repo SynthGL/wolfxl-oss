@@ -50,6 +50,18 @@ if TYPE_CHECKING:
 # carriage return (0x0D) are allowed and pass through unchanged.
 # Mirrors openpyxl's ``ILLEGAL_CHARACTERS_RE``.
 ILLEGAL_CHARACTERS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+# Bits of ``Cell._style_edits``: which style parts were assigned, as opposed to
+# only read. A modify-mode save writes the assigned parts and keeps the rest of
+# the cell's style. ``STYLE_REPLACED`` drops the existing style altogether.
+STYLE_EDIT_BITS = {
+    "_font": 1,
+    "_fill": 2,
+    "_border": 4,
+    "_alignment": 8,
+    "_number_format": 16,
+    "_protection": 32,
+}
+STYLE_REPLACED = 64
 _STYLE_PAYLOAD_CACHE_DISABLED = object()
 _STYLE_PAYLOAD_CACHE_CELL_LIMIT = 100_000
 _EMPTY_STYLE_PAYLOAD: dict[str, Any] = {}
@@ -138,6 +150,7 @@ class Cell:
         "_named_style",
         "_value_dirty",
         "_format_dirty",
+        "_style_edits",
         "_style_slots_ready",
         "_explicit_data_type",
         "_value_is_plain",
@@ -192,6 +205,7 @@ class Cell:
         self._named_style: str | None | _Sentinel = _UNSET
         self._value_dirty = False
         self._format_dirty = False
+        self._style_edits = 0
         self._style_slots_ready = True
         self._explicit_data_type: str | _Sentinel = _UNSET
         self._value_is_plain = False
@@ -252,6 +266,7 @@ class Cell:
         self._number_format = _UNSET
         self._protection = _UNSET
         self._named_style = _UNSET
+        self._style_edits = 0
         self._style_slots_ready = True
 
     def _dummy_collection_value(self, collection_name: str, default: Any) -> Any:
@@ -378,6 +393,7 @@ class Cell:
             self._number_format = value.number_format
             self._protection = _copy(value.protection)
             self._named_style = value.named_style
+            self._style_edits = STYLE_REPLACED
             self._mark_format_dirty()
             self._mark_dirty()
             return
@@ -566,6 +582,12 @@ class Cell:
             )
         self._named_style = value
         style = wb._named_style_registry()[value]  # noqa: SLF001
+        if getattr(wb, "_rust_patcher", None) is not None:
+            # On a loaded workbook these slots can hold the style being replaced.
+            for slot in STYLE_EDIT_BITS:
+                setattr(self, slot, _UNSET)
+            # An unset number format would be read back from the old style.
+            self._number_format = style.number_format or "General"
         for style_attr, cell_attr in (
             ("font", "_font"),
             ("fill", "_fill"),
@@ -585,6 +607,7 @@ class Cell:
             and number_format != "General"
         ):
             self._number_format = number_format
+        self._style_edits = STYLE_REPLACED
         self._mark_format_dirty()
         self._mark_dirty()
 
@@ -894,6 +917,7 @@ class Cell:
             if not current_format or not is_date_format(current_format):
                 self._number_format = get_time_format(type(value))
                 self._mark_format_dirty()
+                self._style_edits |= STYLE_EDIT_BITS["_number_format"]
             return value
 
         if isinstance(value, (str, bytes, bytearray)):
@@ -909,6 +933,7 @@ class Cell:
             if not current_format or not is_date_format(current_format):
                 self._number_format = get_time_format(type(value))
                 self._mark_format_dirty()
+                self._style_edits |= STYLE_EDIT_BITS["_number_format"]
             return value
 
         raise ValueError(f"Cannot convert object of type {type(value).__name__} to Excel")
@@ -1262,6 +1287,7 @@ class Cell:
             )
         self._ensure_style_slots()
         setattr(self, storage_attr, value)
+        self._style_edits |= STYLE_EDIT_BITS[storage_attr]
         if storage_attr == "_border":
             self._border_authored = True
         key = (self._row, self._col)
@@ -1446,9 +1472,7 @@ class Cell:
                 source[1],
             )
             return self._format_payload
-        self._format_payload = reader.read_cell_format(
-            self._ws.title, rowcol_to_a1(*source)
-        )
+        self._format_payload = reader.read_cell_format(self._ws.title, rowcol_to_a1(*source))
         return self._format_payload
 
     def _read_font(self) -> Font:

@@ -111,10 +111,15 @@ jobs:
       - name: Audit runtime and published extras
         # Only extras are evaluated on Python 3.15. Runtime requirements above
         # have no markers, so every supported runtime branch is checked.
+        #
+        # CVE-2026-137940 (Pillow ImageMath crash) has no fixed release, and
+        # WolfXL never calls ImageMath. Remove the exception once Pillow ships
+        # a fix. The full-lock report below still lists it.
         run: |
           for requirements in "$RUNNER_TEMP/requirements-extras.txt" "$RUNNER_TEMP"/requirements-runtime-*.txt; do
             uvx --python 3.15 --from pip-audit==2.10.0 pip-audit \
-              --strict --no-deps --disable-pip --requirement "$requirements"
+              --strict --no-deps --disable-pip --ignore-vuln CVE-2026-137940 \
+              --requirement "$requirements"
           done
 
   pip-audit-full-lock:

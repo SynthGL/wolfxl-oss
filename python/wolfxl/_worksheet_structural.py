@@ -252,6 +252,8 @@ def _move_in_memory_range(
     cols: int,
     translate: bool,
 ) -> None:
+    from wolfxl._cell import STYLE_REPLACED
+
     _materialize_pending_write_buffers(ws)
     source: dict[tuple[int, int], Any] = {}
     for key, cell in list(ws._cells.items()):  # noqa: SLF001
@@ -279,6 +281,8 @@ def _move_in_memory_range(
         cell._value_dirty = True  # noqa: SLF001
         if _cell_has_format(cell):
             cell._format_dirty = True  # noqa: SLF001
+            # The destination's own style must not show through.
+            cell._style_edits = STYLE_REPLACED  # noqa: SLF001
         ws._cells[(new_row, new_col)] = cell  # noqa: SLF001
 
     _mark_all_materialized_cells_dirty(ws)

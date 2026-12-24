@@ -1045,6 +1045,80 @@ fn col_style(col_styles: &[(u32, u32, u32)], col: u32) -> Option<u32> {
         .map(|&(_, _, style)| style)
 }
 
+/// Current style index of each `(row, col)` in `cells`, both 1-based.
+///
+/// A cell missing from the sheet reports the row or column style it would
+/// inherit when created, or 0 (the default cell format).
+pub fn cell_styles(
+    xml: &str,
+    cells: &BTreeSet<(u32, u32)>,
+) -> Result<BTreeMap<(u32, u32), u32>, String> {
+    let rows: BTreeSet<u32> = cells.iter().map(|&(row, _)| row).collect();
+    let parse_error = |e: quick_xml::Error| format!("XML parse error: {e}");
+    let mut reader = XmlReader::from_str(xml);
+    let mut col_styles: Vec<(u32, u32, u32)> = Vec::new();
+    let mut row_styles: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut found: BTreeMap<(u32, u32), u32> = BTreeMap::new();
+    let mut in_cols = false;
+    let mut in_sheet_data = false;
+    let mut current_row = 0;
+    loop {
+        let (tag, self_closing) = match reader.read_event().map_err(parse_error)? {
+            Event::Start(tag) => (tag, false),
+            Event::Empty(tag) => (tag, true),
+            Event::End(tag) => {
+                match tag.local_name().as_ref() {
+                    "cols" => in_cols = false,
+                    "sheetData" => break,
+                    _ => {}
+                }
+                continue;
+            }
+            Event::Eof => break,
+            _ => continue,
+        };
+        match tag.local_name().as_ref() {
+            "cols" if !in_sheet_data => in_cols = !self_closing,
+            "col" if in_cols => push_col_style(&mut col_styles, &tag),
+            "sheetData" => in_sheet_data = !self_closing,
+            "row" if in_sheet_data => {
+                current_row = attr_value(&tag, b"r")
+                    .and_then(|r| r.parse().ok())
+                    .unwrap_or(0);
+                if rows.contains(&current_row) {
+                    if let Some(style) = row_style(&tag) {
+                        row_styles.insert(current_row, style);
+                    }
+                } else if !self_closing {
+                    reader
+                        .read_to_end(tag.name())
+                        .map_err(|e| format!("XML parse error: {e}"))?;
+                }
+            }
+            "c" if in_sheet_data => {
+                let (_, col) = parse_cell_ref(&attr_value(&tag, b"r").unwrap_or_default());
+                if cells.contains(&(current_row, col)) {
+                    let style = attr_value(&tag, b"s")
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(0);
+                    found.entry((current_row, col)).or_insert(style);
+                }
+            }
+            _ => {}
+        }
+    }
+    for &(row, col) in cells {
+        found.entry((row, col)).or_insert_with(|| {
+            row_styles
+                .get(&row)
+                .copied()
+                .or_else(|| col_style(&col_styles, col))
+                .unwrap_or(0)
+        });
+    }
+    Ok(found)
+}
+
 /// Merge pending insertions before an existing cell, consuming its patch too.
 ///
 /// The caller handles a patch at `col` as a replacement, not a new cell.

@@ -1,100 +1,140 @@
 //! Cell-level save phase preparation for the surgical xlsx patcher.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
 
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyIOError, PyValueError};
 use pyo3::prelude::*;
 use zip::ZipArchive;
 
 use crate::ooxml_util;
 
 use super::patcher_workbook::minimal_styles_xml;
-use super::sheet_patcher::CellPatch;
+use super::sheet_patcher::{cell_styles, patch_worksheet, CellPatch};
 use super::styles::FormatSpec;
 use super::{styles, XlsxPatcher};
 
 type ValuePatches = HashMap<(String, String), CellPatch>;
 type FormatPatches = HashMap<(String, String), FormatSpec>;
 
-/// Cell patches for one worksheet part, keyed by sheet part path.
-pub(super) type SheetCellPatches = HashMap<String, Vec<CellPatch>>;
+/// One queued cell edit: a value patch, a format edit, or both.
+pub(super) struct CellEdit {
+    patch: CellPatch,
+    format: Option<FormatSpec>,
+}
 
-/// Resolve every queued cell patch into per-sheet worksheet patches.
+/// Cell edits for one epoch, keyed by sheet part path.
+pub(super) type SheetCellEdits = HashMap<String, Vec<CellEdit>>;
+
+/// Group every queued cell edit by worksheet part.
 ///
-/// Returns the patched styles XML (when any format was queued) and one batch
-/// per cell-patch epoch: the epochs sealed by structural ops in queue order,
-/// then the open epoch. All formats share one styles part.
-pub(super) fn build_sheet_cell_patches_phase(
-    patcher: &XlsxPatcher,
-    zip: &mut ZipArchive<File>,
-) -> PyResult<(Option<String>, Vec<SheetCellPatches>)> {
-    let epochs: Vec<(&ValuePatches, &FormatPatches)> = patcher
+/// Returns one batch per cell-patch epoch: the epochs sealed by structural ops
+/// in queue order, then the open epoch.
+pub(super) fn build_sheet_cell_edits_phase(patcher: &XlsxPatcher) -> PyResult<Vec<SheetCellEdits>> {
+    let epochs = patcher
         .sealed_cell_epochs
         .iter()
         .map(|epoch| (&epoch.values, &epoch.formats))
         .chain(std::iter::once((
             &patcher.value_patches,
             &patcher.format_patches,
-        )))
+        )));
+    epochs
+        .map(|(values, formats)| epoch_cell_edits(patcher, values, formats))
+        .collect()
+}
+
+fn epoch_cell_edits(
+    patcher: &XlsxPatcher,
+    values: &ValuePatches,
+    formats: &FormatPatches,
+) -> PyResult<SheetCellEdits> {
+    let mut edits: SheetCellEdits = HashMap::new();
+    for (key, patch) in values {
+        let Some(sheet_path) = patcher.sheet_paths.get(&key.0) else {
+            continue;
+        };
+        edits.entry(sheet_path.clone()).or_default().push(CellEdit {
+            patch: patch.clone(),
+            format: formats.get(key).cloned(),
+        });
+    }
+    for (key, format) in formats {
+        if values.contains_key(key) {
+            continue;
+        }
+        let Some(sheet_path) = patcher.sheet_paths.get(&key.0) else {
+            continue;
+        };
+        let (row, col) = crate::util::a1_to_row_col(&key.1).map_err(PyValueError::new_err)?;
+        edits.entry(sheet_path.clone()).or_default().push(CellEdit {
+            patch: CellPatch {
+                row: row + 1,
+                col: col + 1,
+                value: None,
+                style_index: None,
+            },
+            format: Some(format.clone()),
+        });
+    }
+    Ok(edits)
+}
+
+/// Write one batch of cell edits into a worksheet part.
+///
+/// A format edit starts from the style the cell has in `sheet_xml`, so the
+/// parts of the style it does not name are kept. Cells with the same starting
+/// style and the same edit share one new style. New styles are appended to
+/// `styles_xml`, which is loaded from the source package on first use.
+pub(super) fn apply_cell_edits(
+    sheet_xml: &str,
+    mut edits: Vec<CellEdit>,
+    styles_xml: &mut Option<String>,
+    zip: &mut ZipArchive<File>,
+) -> PyResult<String> {
+    let patch_error = |e: String| PyIOError::new_err(format!("Patch failed: {e}"));
+    edits.sort_unstable_by_key(|edit| (edit.patch.row, edit.patch.col));
+
+    let formatted: BTreeSet<(u32, u32)> = edits
+        .iter()
+        .filter(|edit| edit.format.is_some())
+        .map(|edit| (edit.patch.row, edit.patch.col))
         .collect();
-
-    let mut styles_xml: Option<String> = None;
-    let mut style_assignments: Vec<HashMap<(&str, &str), u32>> = Vec::new();
-    for (_, formats) in &epochs {
-        let mut assignments = HashMap::new();
-        for ((sheet, cell), spec) in formats.iter() {
-            let xml = match styles_xml.take() {
-                Some(xml) => xml,
-                None => ooxml_util::zip_read_to_string_opt(zip, "xl/styles.xml")?
-                    .unwrap_or_else(minimal_styles_xml),
-            };
-            let (updated, xf_idx) = styles::apply_format_spec(&xml, spec);
-            styles_xml = Some(updated);
-            assignments.insert((sheet.as_str(), cell.as_str()), xf_idx);
-        }
-        style_assignments.push(assignments);
-    }
-
-    let mut batches = Vec::with_capacity(epochs.len());
-    for ((values, formats), assignments) in epochs.into_iter().zip(&style_assignments) {
-        let mut sheet_cell_patches: SheetCellPatches = HashMap::new();
-
-        for ((sheet, cell), patch) in values {
-            let Some(sheet_path) = patcher.sheet_paths.get(sheet) else {
-                continue;
-            };
-            let mut patch = patch.clone();
-            if let Some(&xf_idx) = assignments.get(&(sheet.as_str(), cell.as_str())) {
-                patch.style_index = Some(xf_idx);
+    let mut patches = Vec::with_capacity(edits.len());
+    if formatted.is_empty() {
+        patches.extend(edits.into_iter().map(|edit| edit.patch));
+    } else {
+        let mut xml = match styles_xml.take() {
+            Some(xml) => xml,
+            None => {
+                let path = super::patcher_workbook::stylesheet_path(zip)?;
+                ooxml_util::zip_read_to_string_opt(zip, &path)?.unwrap_or_else(minimal_styles_xml)
             }
-            sheet_cell_patches
-                .entry(sheet_path.clone())
-                .or_default()
-                .push(patch);
-        }
-
-        for (sheet, cell) in formats.keys() {
-            if values.contains_key(&(sheet.clone(), cell.clone())) {
-                continue;
+        };
+        let bases = cell_styles(sheet_xml, &formatted).map_err(patch_error)?;
+        // An index past the end means the default style. It must not pick up a
+        // style appended below.
+        let existing = styles::cell_xf_count(&xml);
+        let mut targets: HashMap<(u32, FormatSpec), u32> = HashMap::new();
+        for CellEdit { mut patch, format } in edits {
+            if let Some(spec) = format {
+                let base = bases[&(patch.row, patch.col)];
+                let key = (if base < existing { base } else { u32::MAX }, spec);
+                let target = match targets.get(&key) {
+                    Some(&target) => target,
+                    None => {
+                        let (updated, target) =
+                            styles::apply_format_spec(&xml, &key.1, key.0).map_err(patch_error)?;
+                        xml = updated;
+                        targets.insert(key, target);
+                        target
+                    }
+                };
+                patch.style_index = Some(target);
             }
-            let Some(sheet_path) = patcher.sheet_paths.get(sheet) else {
-                continue;
-            };
-            let xf_idx = assignments[&(sheet.as_str(), cell.as_str())];
-            let (row, col) = crate::util::a1_to_row_col(cell).map_err(PyValueError::new_err)?;
-            sheet_cell_patches
-                .entry(sheet_path.clone())
-                .or_default()
-                .push(CellPatch {
-                    row: row + 1,
-                    col: col + 1,
-                    value: None,
-                    style_index: Some(xf_idx),
-                });
+            patches.push(patch);
         }
-        batches.push(sheet_cell_patches);
+        *styles_xml = Some(xml);
     }
-
-    Ok((styles_xml, batches))
+    patch_worksheet(sheet_xml, &patches).map_err(patch_error)
 }

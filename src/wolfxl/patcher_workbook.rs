@@ -65,6 +65,24 @@ pub(crate) fn current_or_empty_rels(
     load_or_empty_rels(zip, path)
 }
 
+/// Path of the stylesheet the workbook's relationships point to, or the
+/// conventional `xl/styles.xml` when there is none in the package.
+pub(crate) fn stylesheet_path(zip: &mut ZipArchive<File>) -> PyResult<String> {
+    const STRICT_STYLES: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships/styles";
+    let rels = load_or_empty_rels(zip, "xl/_rels/workbook.xml.rels")?;
+    let path = rels
+        .iter()
+        .find(|rel| {
+            rel.mode == wolfxl_rels::TargetMode::Internal
+                && (rel.rel_type == wolfxl_rels::rt::STYLES || rel.rel_type == STRICT_STYLES)
+        })
+        .map(|rel| wolfxl_rels::resolve_target("xl", &rel.target));
+    Ok(match path {
+        Some(path) if source_zip_has_entry(zip, &path) => path,
+        _ => "xl/styles.xml".to_string(),
+    })
+}
+
 /// Returns true when the source ZIP contains an entry with the exact name.
 pub(crate) fn source_zip_has_entry<R: Read + Seek>(zip: &mut ZipArchive<R>, name: &str) -> bool {
     zip.by_name(name).is_ok()
@@ -2050,7 +2068,14 @@ pub(super) fn rebuild_calc_chain_phase(
                 patcher.file_adds.insert(CALC_CHAIN_PATH.to_string(), bytes);
             }
             // Ensure content-type Override + workbook rel.
-            ensure_calc_chain_metadata(patcher, file_patches, zip)?;
+            ensure_workbook_part_metadata(
+                patcher,
+                file_patches,
+                zip,
+                "calcChain.xml",
+                calcchain::CT_CALC_CHAIN,
+                calcchain::REL_CALC_CHAIN,
+            )?;
         }
         None => {
             // Zero formulas in the workbook. If the source had a
@@ -2163,10 +2188,15 @@ pub(super) fn rewrite_zip_phase(
     Ok(())
 }
 
-pub(super) fn ensure_calc_chain_metadata(
+/// Declare `xl/{file_name}` in the content types and the workbook's
+/// relationships, if it is not declared yet.
+pub(super) fn ensure_workbook_part_metadata(
     patcher: &mut XlsxPatcher,
     file_patches: &mut HashMap<String, Vec<u8>>,
     zip: &mut ZipArchive<File>,
+    file_name: &str,
+    content_type: &str,
+    rel_type: &str,
 ) -> PyResult<()> {
     // Content types.
     let ct_xml: Vec<u8> = if let Some(b) = file_patches.get("[Content_Types].xml") {
@@ -2178,7 +2208,7 @@ pub(super) fn ensure_calc_chain_metadata(
     };
     let mut graph = content_types::ContentTypesGraph::parse(&ct_xml)
         .map_err(|e| PyErr::new::<PyIOError, _>(format!("[Content_Types].xml parse: {e}")))?;
-    graph.add_override("/xl/calcChain.xml", calcchain::CT_CALC_CHAIN);
+    graph.add_override(&format!("/xl/{file_name}"), content_type);
     file_patches.insert("[Content_Types].xml".to_string(), graph.serialize());
 
     // Workbook rels.
@@ -2201,17 +2231,13 @@ pub(super) fn ensure_calc_chain_metadata(
         let mut graph =
             wolfxl_rels::RelsGraph::parse(&bytes).unwrap_or_else(|_| wolfxl_rels::RelsGraph::new());
         // Idempotent: only add if no existing rel of this type
-        // already targets calcChain.xml.
+        // already targets the part.
         let already = graph.iter().any(|r| {
-            r.rel_type == calcchain::REL_CALC_CHAIN
-                && (r.target == "calcChain.xml" || r.target == "/xl/calcChain.xml")
+            r.rel_type == rel_type
+                && r.target.strip_prefix("/xl/").unwrap_or(&r.target) == file_name
         });
         if !already {
-            graph.add(
-                calcchain::REL_CALC_CHAIN,
-                "calcChain.xml",
-                wolfxl_rels::TargetMode::Internal,
-            );
+            graph.add(rel_type, file_name, wolfxl_rels::TargetMode::Internal);
             file_patches.insert(wb_rels_path.to_string(), graph.serialize());
         }
     }

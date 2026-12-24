@@ -72,6 +72,39 @@ pub(crate) fn dict_to_format_spec(d: &Bound<'_, PyDict>) -> PyResult<FormatSpec>
         });
     }
 
+    let locked = extract_bool(d, "locked")?;
+    let hidden = extract_bool(d, "hidden")?;
+    if locked.is_some() || hidden.is_some() {
+        spec.protection = Some(styles::ProtectionSpec {
+            locked: locked.unwrap_or(true),
+            hidden: hidden.unwrap_or(false),
+        });
+    }
+
+    spec.replace = extract_bool(d, "replace_style")?.unwrap_or(false);
+    if let Some(cleared) = d.get_item("cleared")? {
+        for part in cleared.extract::<Vec<String>>()? {
+            match part.as_str() {
+                "font" => spec.font = Some(Default::default()),
+                "fill" => spec.fill = Some(Default::default()),
+                "alignment" => spec.alignment = Some(Default::default()),
+                "number_format" => spec.number_format = Some("General".to_string()),
+                "border" => spec.border = Some(Default::default()),
+                "protection" => {
+                    spec.protection = Some(styles::ProtectionSpec {
+                        locked: true,
+                        hidden: false,
+                    })
+                }
+                _ => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown style part {part:?}"
+                    )))
+                }
+            }
+        }
+    }
+
     Ok(spec)
 }
 

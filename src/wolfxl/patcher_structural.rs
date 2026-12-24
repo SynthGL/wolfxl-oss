@@ -6,11 +6,11 @@ use std::fs::File;
 use pyo3::prelude::*;
 use zip::ZipArchive;
 
+use super::patcher_cells::SheetCellEdits;
 use super::patcher_models::StructuralOp;
-use super::patcher_sheet_blocks::apply_cell_patches_phase;
+use super::patcher_sheet_blocks::apply_cell_edits_phase;
 use super::patcher_workbook::patched_or_source_part_bytes;
 use super::shared_strings;
-use super::sheet_patcher::CellPatch;
 use super::XlsxPatcher;
 
 fn read_sheet_bytes(
@@ -218,22 +218,20 @@ fn apply_one_range_move(
 
 /// Apply the queued structural ops in user-call order.
 ///
-/// `later_batches[i]` holds the cell patches queued between op `i` and op
-/// `i + 1`; the last entry holds the patches queued after the final op. Each
-/// batch is written right before the next op, so it is shifted only by the
+/// Item `i` of `later_batches` holds the cell edits queued between op `i` and
+/// op `i + 1`; the last item holds the edits queued after the final op. Each
+/// batch is written before the next op, so it is shifted only by the
 /// ops queued after it. Phase 3 already wrote the batch queued before the
 /// first op.
 pub(super) fn apply_structural_ops_phase(
     patcher: &mut XlsxPatcher,
-    later_batches: &[HashMap<String, Vec<CellPatch>>],
+    mut later_batches: impl Iterator<Item = SheetCellEdits>,
+    styles_xml: &mut Option<String>,
     file_patches: &mut HashMap<String, Vec<u8>>,
     zip: &mut ZipArchive<File>,
 ) -> PyResult<()> {
     let ops = patcher.queued_structural_ops.clone();
-    for (i, op) in ops.iter().enumerate() {
-        if i > 0 {
-            apply_cell_patches_phase(patcher, &later_batches[i - 1], file_patches, zip)?;
-        }
+    for op in &ops {
         match op {
             StructuralOp::AxisShift(shift) => {
                 apply_one_axis_shift(patcher, file_patches, zip, shift)?
@@ -242,9 +240,9 @@ pub(super) fn apply_structural_ops_phase(
                 apply_one_range_move(patcher, file_patches, zip, range_move)?
             }
         }
-    }
-    if let Some(last) = later_batches.last() {
-        apply_cell_patches_phase(patcher, last, file_patches, zip)?;
+        if let Some(edits) = later_batches.next() {
+            apply_cell_edits_phase(patcher, edits, styles_xml, file_patches, zip)?;
+        }
     }
 
     Ok(())
