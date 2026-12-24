@@ -23,10 +23,17 @@ def flush_to_patcher(
     protection_to_format_dict: Any,
 ) -> None:
     """Flush dirty worksheet cells to the ``XlsxPatcher`` backend."""
-    from wolfxl._cell import _UNSET
     from wolfxl.cell.cell import ArrayFormula, DataTableFormula
     from wolfxl.cell.rich_text import CellRichText
 
+    style_serializers = (
+        ("font", "_font", font_to_format_dict),
+        ("fill", "_fill", fill_to_format_dict),
+        ("alignment", "_alignment", alignment_to_format_dict),
+        ("number_format", "_number_format", lambda code: {"number_format": code}),
+        ("protection", "_protection", protection_to_format_dict),
+        ("border", "_border", border_to_rust_dict),
+    )
     spill_children: set[tuple[int, int]] = {
         key
         for key, (kind, _payload) in ws._pending_array_formulas.items()  # noqa: SLF001
@@ -86,32 +93,7 @@ def flush_to_patcher(
                 )
 
         if cell._format_dirty:  # noqa: SLF001
-            fmt: dict[str, Any] = {}
-
-            font = getattr(cell, "_font", _UNSET)
-            fill = getattr(cell, "_fill", _UNSET)
-            alignment = getattr(cell, "_alignment", _UNSET)
-            number_format = getattr(cell, "_number_format", _UNSET)
-            protection = getattr(cell, "_protection", _UNSET)
-            if font is not _UNSET and font is not None:
-                fmt.update(font_to_format_dict(font))
-            if fill is not _UNSET and fill is not None:
-                fmt.update(fill_to_format_dict(fill))
-            if alignment is not _UNSET and alignment is not None:
-                fmt.update(alignment_to_format_dict(alignment))
-            if number_format is not _UNSET and number_format is not None:
-                fmt["number_format"] = number_format
-            if protection is not _UNSET and protection is not None:
-                fmt.update(protection_to_format_dict(protection))
-
-            if fmt:
-                patcher.queue_format(ws._title, coord, fmt)  # noqa: SLF001
-
-            cell_border = getattr(cell, "_border", _UNSET)
-            if cell_border is not _UNSET and cell_border is not None:
-                border = border_to_rust_dict(cell_border)
-                if border:
-                    patcher.queue_border(ws._title, coord, border)  # noqa: SLF001
+            _queue_cell_format(ws, patcher, cell, coord, style_serializers)
 
     for row, col in spill_children:
         coord = rowcol_to_a1(row, col)
@@ -120,6 +102,44 @@ def flush_to_patcher(
             coord,
             {"kind": "spill_child"},
         )
+
+
+def _queue_cell_format(
+    ws: Worksheet,
+    patcher: Any,
+    cell: Any,
+    coord: str,
+    style_serializers: Any,
+) -> None:
+    """Queue the style parts assigned on ``cell``; the patcher keeps the rest."""
+    from wolfxl._cell import _UNSET, STYLE_EDIT_BITS, STYLE_REPLACED
+
+    edits = getattr(cell, "_style_edits", 0)
+    replaced = bool(edits & STYLE_REPLACED)
+    fmt: dict[str, Any] = {}
+    border: dict[str, Any] = {}
+    cleared: list[str] = []
+    for part, slot, serialize in style_serializers:
+        if not replaced and not edits & STYLE_EDIT_BITS[slot]:
+            continue
+        value = getattr(cell, slot, _UNSET)
+        payload = {} if value is _UNSET or value is None else serialize(value)
+        if not payload:
+            cleared.append(part)
+        elif part == "border":
+            border = payload
+        else:
+            fmt.update(payload)
+    if replaced:
+        if not fmt and not border:
+            return
+        fmt["replace_style"] = True
+    elif cleared:
+        fmt["cleared"] = cleared
+    if fmt:
+        patcher.queue_format(ws._title, coord, fmt)  # noqa: SLF001
+    if border:
+        patcher.queue_border(ws._title, coord, border)  # noqa: SLF001
 
 
 def _payload_for_cell(

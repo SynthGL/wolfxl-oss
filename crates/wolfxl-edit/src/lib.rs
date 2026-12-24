@@ -17,6 +17,7 @@ pub mod ooxml_util;
 pub mod rich_text;
 pub mod sheet_patcher;
 mod styles;
+pub use styles::edit_xf;
 mod workbook;
 
 use ooxml_util::attr_value;

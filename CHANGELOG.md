@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep the rest of a cell's formatting when you change one part of it on a
+  workbook opened with `load_workbook`. Changing the number format, font, fill,
+  border, alignment or protection, or writing a date, used to reset the other
+  parts to their defaults on save (`wolfxl` and `wolfxl-edit`, #137).
+- Save protection changes on cells of a loaded workbook, and stop writing an
+  empty `PatternFill()` as a solid black fill (#137).
+- Assigning `cell.style` on a loaded workbook now replaces formatting you had
+  already read from or set on that cell (#137).
+- Save format edits on loaded workbooks whose stylesheet uses a namespace
+  prefix or is missing; the edits were lost or left the file unreadable (#137).
+
+### Changed
+
+- Cells that start with the same style and get the same format edit now share
+  one new style, so formatting many cells in a loaded workbook saves faster and
+  adds fewer styles.
+
 ## 2.0.39 - 2026-12-15
 
 ### Added

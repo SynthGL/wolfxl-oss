@@ -9,15 +9,15 @@ use zip::ZipArchive;
 
 use crate::ooxml_util;
 
+use super::patcher_cells::{apply_cell_edits, SheetCellEdits};
 use super::patcher_workbook::{
     load_or_empty_rels, minimal_styles_xml, parse_n_from_part_path, patched_or_source_part_bytes,
     sheet_rels_path_for,
 };
 use super::{
-    autofilter, autofilter_helpers, comments, content_types, hyperlinks, sheet_patcher, tables,
-    threaded_comments, XlsxPatcher,
+    autofilter, autofilter_helpers, comments, content_types, hyperlinks, tables, threaded_comments,
+    XlsxPatcher,
 };
-use sheet_patcher::CellPatch;
 use wolfxl_merger::SheetBlock;
 use wolfxl_rels::{rt, PartIdAllocator, RelsGraph};
 
@@ -876,14 +876,15 @@ pub(super) fn apply_autofilter_phase(
 
 pub(super) fn apply_worksheet_xml_patch_phase(
     patcher: &mut XlsxPatcher,
-    sheet_cell_patches: &HashMap<String, Vec<CellPatch>>,
+    mut sheet_cell_edits: SheetCellEdits,
     local_blocks: &HashMap<String, Vec<SheetBlock>>,
     autofilter_hidden_rows: &HashMap<String, Vec<u32>>,
+    styles_xml: &mut Option<String>,
     file_patches: &mut HashMap<String, Vec<u8>>,
     zip: &mut ZipArchive<File>,
 ) -> PyResult<()> {
     let mut all_sheet_paths: HashSet<String> = HashSet::new();
-    all_sheet_paths.extend(sheet_cell_patches.keys().cloned());
+    all_sheet_paths.extend(sheet_cell_edits.keys().cloned());
     all_sheet_paths.extend(local_blocks.keys().cloned());
     all_sheet_paths.extend(autofilter_hidden_rows.keys().cloned());
 
@@ -898,10 +899,8 @@ pub(super) fn apply_worksheet_xml_patch_phase(
             ooxml_util::zip_read_to_string(zip, sheet_path)?
         };
 
-        let after_cells: Vec<u8> = if let Some(patches) = sheet_cell_patches.get(sheet_path) {
-            sheet_patcher::patch_worksheet(&xml, patches)
-                .map_err(|e| PyIOError::new_err(format!("Patch failed: {e}")))?
-                .into_bytes()
+        let after_cells: Vec<u8> = if let Some(edits) = sheet_cell_edits.remove(sheet_path) {
+            apply_cell_edits(&xml, edits, styles_xml, zip)?.into_bytes()
         } else {
             xml.into_bytes()
         };
@@ -937,27 +936,26 @@ pub(super) fn apply_worksheet_xml_patch_phase(
     Ok(())
 }
 
-pub(super) fn apply_cell_patches_phase(
+pub(super) fn apply_cell_edits_phase(
     patcher: &mut XlsxPatcher,
-    sheet_cell_patches: &HashMap<String, Vec<CellPatch>>,
+    sheet_cell_edits: SheetCellEdits,
+    styles_xml: &mut Option<String>,
     file_patches: &mut HashMap<String, Vec<u8>>,
     zip: &mut ZipArchive<File>,
 ) -> PyResult<()> {
-    for (sheet_path, patches) in sheet_cell_patches {
-        let xml = if let Some(bytes) = file_patches.get(sheet_path) {
+    for (sheet_path, edits) in sheet_cell_edits {
+        let xml = if let Some(bytes) = file_patches.get(&sheet_path) {
             String::from_utf8_lossy(bytes).into_owned()
-        } else if let Some(bytes) = patcher.file_adds.get(sheet_path) {
+        } else if let Some(bytes) = patcher.file_adds.get(&sheet_path) {
             String::from_utf8_lossy(bytes).into_owned()
         } else {
-            ooxml_util::zip_read_to_string(zip, sheet_path)?
+            ooxml_util::zip_read_to_string(zip, &sheet_path)?
         };
-        let patched = sheet_patcher::patch_worksheet(&xml, patches)
-            .map_err(|e| PyIOError::new_err(format!("Patch failed: {e}")))?
-            .into_bytes();
-        if patcher.file_adds.contains_key(sheet_path) {
-            patcher.file_adds.insert(sheet_path.clone(), patched);
+        let patched = apply_cell_edits(&xml, edits, styles_xml, zip)?.into_bytes();
+        if patcher.file_adds.contains_key(&sheet_path) {
+            patcher.file_adds.insert(sheet_path, patched);
         } else {
-            file_patches.insert(sheet_path.clone(), patched);
+            file_patches.insert(sheet_path, patched);
         }
     }
 
