@@ -104,6 +104,30 @@ def flush_to_patcher(
         )
 
 
+def flush_named_styles(styles: list[Any], patcher: Any) -> None:
+    """Queue the named styles added since load, for the file's style tables."""
+    from wolfxl._cell_payloads import (
+        alignment_to_format_dict,
+        border_to_rust_dict,
+        fill_to_format_dict,
+        font_to_format_dict,
+        protection_to_format_dict,
+    )
+
+    for style in styles:
+        fmt: dict[str, Any] = {"number_format": style.number_format or "General"}
+        for value, serialize in (
+            (style.font, font_to_format_dict),
+            (style.fill, fill_to_format_dict),
+            (style.alignment, alignment_to_format_dict),
+            (style.protection, protection_to_format_dict),
+        ):
+            if value is not None:
+                fmt.update(serialize(value))
+        border = {} if style.border is None else border_to_rust_dict(style.border)
+        patcher.queue_named_style(style.name, fmt, border, style.builtinId, bool(style.hidden))
+
+
 def _queue_cell_format(
     ws: Worksheet,
     patcher: Any,
@@ -116,7 +140,15 @@ def _queue_cell_format(
 
     edits = getattr(cell, "_style_edits", 0)
     replaced = bool(edits & STYLE_REPLACED)
-    fmt: dict[str, Any] = {}
+    named_style = getattr(cell, "_named_style", _UNSET)
+    if replaced and isinstance(named_style, str):
+        # The patcher copies the style's own formatting from the stylesheet, so
+        # only the parts assigned after the style are sent.
+        named = {"replace_style": True, "named_style": named_style}
+        replaced = False
+    else:
+        named = {}
+    fmt: dict[str, Any] = named
     border: dict[str, Any] = {}
     cleared: list[str] = []
     for part, slot, serialize in style_serializers:

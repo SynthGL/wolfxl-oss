@@ -36,7 +36,8 @@ pub struct XfEntry {
 pub struct FontSpec {
     pub bold: bool,
     pub italic: bool,
-    pub underline: bool,
+    /// `ST_UnderlineValues`, such as `single` or `double`.
+    pub underline: Option<String>,
     pub strikethrough: bool,
     pub name: Option<String>,
     pub size: Option<String>, // points as written to <sz val>, e.g. "11" or "10.5"
@@ -91,11 +92,23 @@ pub struct ProtectionSpec {
     pub hidden: bool,
 }
 
+/// A named cell style to add to the stylesheet.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NamedStyleSpec {
+    pub name: String,
+    pub builtin_id: Option<u32>,
+    pub hidden: bool,
+    pub format: FormatSpec,
+}
+
 /// A cell format edit. `None` leaves that part of the cell's style alone.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct FormatSpec {
-    /// Start from the default cell format instead of the cell's own.
+    /// Start from `named_style`, or from the default cell format without one,
+    /// instead of the cell's own format.
     pub replace: bool,
+    /// Named style the cell refers to. Only read when `replace` is set.
+    pub named_style: Option<String>,
     pub font: Option<FontSpec>,
     pub fill: Option<FillSpec>,
     pub border: Option<BorderSpec>,
@@ -239,8 +252,10 @@ pub fn font_to_xml(spec: &FontSpec) -> String {
     if spec.italic {
         parts.push("<i/>".to_string());
     }
-    if spec.underline {
-        parts.push("<u/>".to_string());
+    match spec.underline.as_deref() {
+        None => {}
+        Some("single") => parts.push("<u/>".to_string()),
+        Some(kind) => parts.push(format!("<u val=\"{}\"/>", xml_escape(kind))),
     }
     if spec.strikethrough {
         parts.push("<strike/>".to_string());
@@ -252,7 +267,7 @@ pub fn font_to_xml(spec: &FontSpec) -> String {
         parts.push(format!("<color rgb=\"{rgb}\"/>"));
     }
     if let Some(ref name) = spec.name {
-        parts.push(format!("<name val=\"{name}\"/>"));
+        parts.push(format!("<name val=\"{}\"/>", xml_escape(name)));
     }
     format!("<font>{}</font>", parts.join(""))
 }
@@ -671,25 +686,28 @@ fn xml_escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// The `<xf>` at `index` in `<cellXfs>`, as written in the part.
-fn cell_xf(xml: &str, index: u32) -> Result<Option<&str>, String> {
+const DEFAULT_XF: &str = r#"<xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>"#;
+
+/// The `<xf>` at `index` in `section` (`cellXfs` or `cellStyleXfs`), as
+/// written in the part.
+fn section_xf<'a>(xml: &'a str, section: &str, index: u32) -> Result<Option<&'a str>, String> {
     let xml = xml.strip_prefix('\u{FEFF}').unwrap_or(xml);
     let mut reader = XmlReader::from_str(xml);
-    let mut in_cellxfs = false;
+    let mut in_section = false;
     let mut next = 0;
     loop {
         let start = reader.buffer_position() as usize;
         match reader.read_event().map_err(|e| e.to_string())? {
-            Event::Start(e) if e.local_name().as_ref() == "cellXfs" => in_cellxfs = true,
-            Event::End(e) if e.local_name().as_ref() == "cellXfs" => return Ok(None),
-            Event::Start(e) if in_cellxfs => {
+            Event::Start(e) if e.local_name().as_ref() == section => in_section = true,
+            Event::End(e) if e.local_name().as_ref() == section => return Ok(None),
+            Event::Start(e) if in_section => {
                 reader.read_to_end(e.name()).map_err(|e| e.to_string())?;
                 if next == index {
                     return Ok(Some(&xml[start..reader.buffer_position() as usize]));
                 }
                 next += 1;
             }
-            Event::Empty(_) if in_cellxfs => {
+            Event::Empty(_) if in_section => {
                 if next == index {
                     return Ok(Some(&xml[start..reader.buffer_position() as usize]));
                 }
@@ -701,23 +719,147 @@ fn cell_xf(xml: &str, index: u32) -> Result<Option<&str>, String> {
     }
 }
 
+/// Index in `<cellStyleXfs>` of the named style `name`.
+fn named_style_xf_id(xml: &str, name: &str) -> Result<Option<u32>, String> {
+    let mut reader = XmlReader::from_str(xml);
+    loop {
+        match reader.read_event().map_err(|e| e.to_string())? {
+            Event::Start(e) | Event::Empty(e)
+                if e.local_name().as_ref() == "cellStyle"
+                    && attr_value(&e, b"name").as_deref() == Some(name) =>
+            {
+                return Ok(attr_value(&e, b"xfId").and_then(|id| id.parse().ok()));
+            }
+            Event::Eof => return Ok(None),
+            _ => {}
+        }
+    }
+}
+
+/// The cell format that shows the named style `name` and refers to it, or
+/// `None` when the stylesheet does not have the style.
+///
+/// The style's `apply*` flags are left out. On a style they say which parts it
+/// carries; on a cell they say which parts differ from its style.
+fn named_style_cell_xf(xml: &str, name: &str) -> Result<Option<String>, String> {
+    let Some(xf_id) = named_style_xf_id(xml, name)? else {
+        return Ok(None);
+    };
+    let Some(style_xf) = section_xf(xml, "cellStyleXfs", xf_id)? else {
+        return Ok(None);
+    };
+    let mut reader = XmlReader::from_str(style_xf);
+    let (Event::Start(tag) | Event::Empty(tag)) = reader.read_event().map_err(|e| e.to_string())?
+    else {
+        return Ok(None);
+    };
+    let children_start = reader.buffer_position() as usize;
+    let children = style_xf
+        .rfind("</")
+        .and_then(|end| style_xf.get(children_start..end))
+        .unwrap_or("");
+    let tag_name = tag.name();
+    let tag_name = tag_name.as_ref();
+
+    let mut xf = format!("<{tag_name}");
+    for id in ["numFmtId", "fontId", "fillId", "borderId"] {
+        let value = attr_value(&tag, id.as_bytes())
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(0);
+        xf.push_str(&format!(" {id}=\"{value}\""));
+    }
+    xf.push_str(&format!(" xfId=\"{xf_id}\""));
+    for (child, flag) in [
+        ("alignment", "applyAlignment"),
+        ("protection", "applyProtection"),
+    ] {
+        if find_start_tag(children, child).is_some() {
+            xf.push_str(&format!(" {flag}=\"1\""));
+        }
+    }
+    if children.is_empty() {
+        xf.push_str("/>");
+    } else {
+        xf.push_str(&format!(">{children}</{tag_name}>"));
+    }
+    Ok(Some(xf))
+}
+
+/// Add a named style to styles.xml, unless it already has one by that name.
+pub fn add_named_style(xml: &str, style: &NamedStyleSpec) -> Result<String, String> {
+    if named_style_xf_id(xml, &style.name)?.is_some() {
+        return Ok(xml.to_string());
+    }
+    let Some((cell_xfs, prefix)) = find_start_tag(xml, "cellXfs") else {
+        return Err("styles part has no cellXfs collection".to_string());
+    };
+    let prefix = prefix.to_string();
+    let mut xml = xml.to_string();
+    if find_start_tag(&xml, "cellStyleXfs").is_none() {
+        let section = format!("<cellStyleXfs count=\"1\">{DEFAULT_XF}</cellStyleXfs>");
+        xml.insert_str(cell_xfs, &qualify_tags(&section, &prefix));
+    }
+    if find_start_tag(&xml, "cellStyles").is_none() {
+        let section = r#"<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>"#;
+        let end = section_end(&xml, "cellXfs").ok_or("cellXfs collection is not closed")?;
+        xml.insert_str(end, &qualify_tags(section, &prefix));
+    }
+
+    let default_xf = qualify_tags(DEFAULT_XF, &prefix);
+    let (xml, xf) = add_format_parts(xml, &style.format, &default_xf, &prefix)?;
+    let (xml, xf_id) = append_to_section(&xml, "cellStyleXfs", &xf);
+    let mut entry = format!(
+        "<cellStyle name=\"{}\" xfId=\"{xf_id}\"",
+        xml_escape(&style.name)
+    );
+    if let Some(id) = style.builtin_id {
+        entry.push_str(&format!(" builtinId=\"{id}\""));
+    }
+    if style.hidden {
+        entry.push_str(" hidden=\"1\"");
+    }
+    entry.push_str("/>");
+    Ok(inject_into_section(&xml, "cellStyles", &entry).0)
+}
+
+/// Offset just past the end of `section`.
+fn section_end(xml: &str, section: &str) -> Option<usize> {
+    let (open, prefix) = find_start_tag(xml, section)?;
+    let open_end = open + xml[open..].find('>')? + 1;
+    if xml[..open_end].ends_with("/>") {
+        return Some(open_end);
+    }
+    let close = format!("</{prefix}{section}>");
+    Some(open_end + xml[open_end..].find(&close)? + close.len())
+}
+
 /// Add a cell format to styles.xml: the format at index `base` with the parts
 /// named by `spec` replaced. Returns the updated XML and the new xf index.
 ///
 /// Parts `spec` leaves out keep pointing at the font, fill, border and number
 /// format entries `base` uses, so they are never re-serialized. With
-/// `spec.replace` they get the default instead. A part set to its empty value
-/// is cleared.
+/// `spec.replace` they come from `spec.named_style`, or get the default
+/// without one. A part set to its empty value is cleared.
 pub fn apply_format_spec(xml: &str, spec: &FormatSpec, base: u32) -> Result<(String, u32), String> {
-    const DEFAULT_XF: &str = r#"<xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>"#;
     let prefix = find_start_tag(xml, "cellXfs").map_or("", |(_, prefix)| prefix);
-    let default_xf = qualify_tags(DEFAULT_XF, prefix);
-    let base_xf = if spec.replace {
-        default_xf.as_str()
-    } else {
-        cell_xf(xml, base)?.unwrap_or(&default_xf)
-    };
-    let mut xml = xml.to_string();
+    let base_xf = match &spec.named_style {
+        Some(name) if spec.replace => named_style_cell_xf(xml, name)?,
+        _ if spec.replace => None,
+        _ => section_xf(xml, "cellXfs", base)?.map(str::to_string),
+    }
+    .unwrap_or_else(|| qualify_tags(DEFAULT_XF, prefix));
+    let (updated, xf) = add_format_parts(xml.to_string(), spec, &base_xf, prefix)?;
+    Ok(append_to_section(&updated, "cellXfs", &xf))
+}
+
+/// Add the parts named by `spec` to their collections. Returns the updated XML
+/// and a copy of `base_xf` that refers to them.
+fn add_format_parts(
+    mut xml: String,
+    spec: &FormatSpec,
+    base_xf: &str,
+    prefix: &str,
+) -> Result<(String, String), String> {
     let mut attrs: Vec<(&str, String)> = Vec::new();
 
     if let Some(ref code) = spec.number_format {
@@ -774,7 +916,7 @@ pub fn apply_format_spec(xml: &str, spec: &FormatSpec, base: u32) -> Result<(Str
     let attrs: Vec<(&str, &str)> = attrs.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let xf = edit_xf(base_xf, &attrs, alignment.as_deref(), protection.as_deref())
         .map_err(|e| e.to_string())?;
-    Ok(append_to_section(&xml, "cellXfs", &xf))
+    Ok((xml, xf))
 }
 
 #[cfg(test)]

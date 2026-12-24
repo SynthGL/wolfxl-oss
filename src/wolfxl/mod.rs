@@ -92,7 +92,7 @@ use patcher_workbook::{
     load_or_empty_rels, replace_first_occurrence, sheet_rels_path_for, xml_escape_attr,
 };
 use sheet_patcher::{CellPatch, CellValue};
-use styles::FormatSpec;
+use styles::{FormatSpec, NamedStyleSpec};
 use validations::DataValidationPatch;
 use wolfxl_merger::SheetBlock;
 use wolfxl_rels::RelsGraph;
@@ -110,6 +110,8 @@ pub struct XlsxPatcher {
     value_patches: HashMap<(String, String), CellPatch>,
     /// Queued cell format changes: (sheet, "A1") → FormatSpec.
     format_patches: HashMap<(String, String), FormatSpec>,
+    /// Named styles added since load, written before any cell format.
+    queued_named_styles: Vec<NamedStyleSpec>,
     /// Queued mutations to `*.rels` parts. Key: ZIP entry path (e.g.
     /// `xl/worksheets/_rels/sheet1.xml.rels`). The save loop serializes the
     /// graph and writes it in place of the original entry. Populated by
@@ -529,6 +531,7 @@ impl XlsxPatcher {
             sheet_paths,
             value_patches: HashMap::new(),
             format_patches: HashMap::new(),
+            queued_named_styles: Vec::new(),
             rels_patches: HashMap::new(),
             queued_blocks: HashMap::new(),
             queued_dv_patches: HashMap::new(),
@@ -884,6 +887,29 @@ impl XlsxPatcher {
             .entry(sheet.to_string())
             .or_default()
             .push(patch);
+        Ok(())
+    }
+
+    /// Queue a named cell style, replacing one queued earlier under the name.
+    fn queue_named_style(
+        &mut self,
+        name: String,
+        format_dict: &Bound<'_, PyDict>,
+        border_dict: &Bound<'_, PyDict>,
+        builtin_id: Option<u32>,
+        hidden: bool,
+    ) -> PyResult<()> {
+        let mut format = dict_to_format_spec(format_dict)?;
+        if !border_dict.is_empty() {
+            format.border = Some(dict_to_border_spec(border_dict)?);
+        }
+        self.queued_named_styles.retain(|style| style.name != name);
+        self.queued_named_styles.push(NamedStyleSpec {
+            name,
+            builtin_id,
+            hidden,
+            format,
+        });
         Ok(())
     }
 
@@ -2358,7 +2384,7 @@ impl XlsxPatcher {
         let first_cell_batch = cell_batches
             .next()
             .expect("cell edit batches include the open epoch");
-        let mut styles_xml: Option<String> = None;
+        let mut styles_xml = patcher_cells::apply_named_styles_phase(self, &mut zip)?;
 
         // --- Phase 2.5: Build <dataValidations> blocks from queued DV
         // patches (RFC-025).  Each queued sheet gets exactly one

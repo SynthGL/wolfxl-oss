@@ -17,7 +17,13 @@ pub(crate) fn dict_to_format_spec(d: &Bound<'_, PyDict>) -> PyResult<FormatSpec>
 
     let bold = extract_bool(d, "bold")?;
     let italic = extract_bool(d, "italic")?;
-    let underline = extract_bool(d, "underline")?;
+    let underline = match d.get_item("underline")? {
+        Some(v) => match v.extract::<bool>() {
+            Ok(on) => on.then(|| "single".to_string()),
+            Err(_) => Some(v.extract::<String>()?),
+        },
+        None => None,
+    };
     let strikethrough = extract_bool(d, "strikethrough")?;
     let font_name = extract_str(d, "font_name")?;
     let font_size = extract_font_size(d, "font_size")?;
@@ -34,7 +40,7 @@ pub(crate) fn dict_to_format_spec(d: &Bound<'_, PyDict>) -> PyResult<FormatSpec>
         spec.font = Some(styles::FontSpec {
             bold: bold.unwrap_or(false),
             italic: italic.unwrap_or(false),
-            underline: underline.unwrap_or(false),
+            underline,
             strikethrough: strikethrough.unwrap_or(false),
             name: font_name,
             size: font_size,
@@ -82,6 +88,7 @@ pub(crate) fn dict_to_format_spec(d: &Bound<'_, PyDict>) -> PyResult<FormatSpec>
     }
 
     spec.replace = extract_bool(d, "replace_style")?.unwrap_or(false);
+    spec.named_style = extract_str(d, "named_style")?;
     if let Some(cleared) = d.get_item("cleared")? {
         for part in cleared.extract::<Vec<String>>()? {
             match part.as_str() {

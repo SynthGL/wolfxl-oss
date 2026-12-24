@@ -10,6 +10,7 @@ import os
 from typing import Any, BinaryIO, Callable
 
 from wolfxl._workbook_state import same_existing_path
+from wolfxl._worksheet_patcher_flush import flush_named_styles
 from wolfxl.xml.constants import (
     ARC_CONTENT_TYPES,
     ARC_CUSTOM,
@@ -389,6 +390,7 @@ def _read_mode_has_pending_changes(wb: Any) -> bool:
         "_pending_slicer_caches",
         "_strip_external_links_on_save",
         "_active_sheet_dirty",
+        "_added_named_styles",
     )
     if any(bool(getattr(wb, attr, None)) for attr in workbook_pending_attrs):
         return True
@@ -480,6 +482,7 @@ def save_modify_mode(wb: Any, filename: str) -> None:
     if wb._properties_dirty:  # noqa: SLF001
         wb._flush_properties_to_patcher()  # noqa: SLF001
     wb._flush_defined_names_to_patcher()  # noqa: SLF001
+    flush_named_styles(wb._added_named_styles, wb._rust_patcher)  # noqa: SLF001
     # Workbook-level security also targets workbook.xml and must precede
     # sheet-scoped patch queues.
     if wb._pending_security_update:  # noqa: SLF001

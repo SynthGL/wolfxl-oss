@@ -393,7 +393,8 @@ class Cell:
             self._number_format = value.number_format
             self._protection = _copy(value.protection)
             self._named_style = value.named_style
-            self._style_edits = STYLE_REPLACED
+            # The copied parts can differ from the named style, so write them all.
+            self._style_edits = STYLE_REPLACED | sum(STYLE_EDIT_BITS.values())
             self._mark_format_dirty()
             self._mark_dirty()
             return
@@ -574,15 +575,16 @@ class Cell:
             self._mark_format_dirty()
             self._mark_dirty()
             return
-        if not wb._has_named_style(value):  # noqa: SLF001
+        try:
+            style = wb._named_style_registry()[value]  # noqa: SLF001
+        except KeyError:
             raise ValueError(
                 f"Named style {value!r} is not registered on the workbook. "
                 "Call workbook.add_named_style(...) first or use the explicit "
                 "font/fill/border accessors."
-            )
+            ) from None
         self._named_style = value
-        style = wb._named_style_registry()[value]  # noqa: SLF001
-        if getattr(wb, "_rust_patcher", None) is not None:
+        if getattr(wb, "_rust_writer", None) is None:
             # On a loaded workbook these slots can hold the style being replaced.
             for slot in STYLE_EDIT_BITS:
                 setattr(self, slot, _UNSET)

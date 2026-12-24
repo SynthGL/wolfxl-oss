@@ -15,6 +15,15 @@
 - Save format edits on loaded workbooks whose stylesheet uses a namespace
   prefix, is stored under another name or is missing; the edits were lost or
   left the file unreadable (#137).
+- Apply a style added with `add_named_style` on a loaded workbook. Assigning it
+  to `cell.style` raised `AttributeError`, `named_styles` did not list it and a
+  save dropped it.
+- Keep the style name when you assign `cell.style` on a loaded workbook, and
+  copy the exact formatting of a style already in the file. Some of these
+  assignments failed on save with `AttributeError`.
+- Save double and accounting underlines on loaded workbooks instead of raising
+  `TypeError`, and escape font names such as `A&B`, which left the saved file
+  unreadable.
 
 ### Changed
 

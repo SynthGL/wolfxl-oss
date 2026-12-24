@@ -504,7 +504,8 @@ def apply_stylesheet(archive: Any, wb: Any) -> Any:
 
     if not wb._named_styles:  # noqa: SLF001
         normal = styles["Normal"]
-        wb.add_named_style(normal)
+        wb._named_styles.append(normal)  # noqa: SLF001
+        normal.bind(wb)
         warn("Workbook contains no default style, apply openpyxl's default", UserWarning)
 
     if stylesheet.colors is not None:
