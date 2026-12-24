@@ -222,6 +222,44 @@ def test_edits_work_when_the_stylesheet_uses_a_namespace_prefix(book: Path, part
         assert _changed(before, _parts(book, "A2")) == {part}
 
 
+def test_edits_work_when_styles_use_another_prefix_than_their_section(book: Path) -> None:
+    def add_prefixes(name: str, text: str) -> str:
+        if name != "xl/styles.xml":
+            return text
+        text = re.sub(r"<(/?)(?=\w)", r"<\1x:", text)
+        main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+        text = text.replace(" xmlns=", f' xmlns:y="{main}" xmlns:x=', 1)
+        return re.sub(r"<(/?)x:xf\b", r"<\1y:xf", text)
+
+    _rewrite(book, add_prefixes)
+    before = _parts(book)
+    _edit(book, lambda ws: setattr(ws["A1"], "number_format", "0.0000"))
+    assert _changed(before, _parts(book)) == {"number_format"}
+
+
+def test_edits_use_the_stylesheet_the_workbook_points_to(book: Path) -> None:
+    def move_stylesheet(old: str, new: str) -> None:
+        with zipfile.ZipFile(book) as source:
+            parts = {name: source.read(name) for name in source.namelist()}
+        parts[f"xl/{new}"] = parts.pop(f"xl/{old}")
+        for name in ("[Content_Types].xml", "xl/_rels/workbook.xml.rels"):
+            assert parts[name].count(old.encode()) == 1
+            parts[name] = parts[name].replace(old.encode(), new.encode())
+        with zipfile.ZipFile(book, "w") as out:
+            for name, data in parts.items():
+                out.writestr(name, data)
+
+    before = _parts(book)
+    move_stylesheet("styles.xml", "styles/custom.xml")
+    _edit(book, lambda ws: setattr(ws["A1"], "number_format", "0.0000"))
+    with zipfile.ZipFile(book) as saved:
+        assert "xl/styles.xml" not in saved.namelist()
+        assert saved.read("xl/_rels/workbook.xml.rels").count(b"/relationships/styles") == 1
+    # openpyxl only reads the conventional name.
+    move_stylesheet("styles/custom.xml", "styles.xml")
+    assert _changed(before, _parts(book)) == {"number_format"}
+
+
 @pytest.mark.parametrize("value", [None, "0.0000"])
 def test_edit_adds_a_stylesheet_when_the_workbook_has_none(tmp_path: Path, value) -> None:
     path = tmp_path / "plain.xlsx"
@@ -289,6 +327,24 @@ def test_named_style_replaces_formatting_read_or_set_before_it(book: Path) -> No
     assert cell.protection.locked is True
     assert cell.fill.fill_type is None
     assert cell.number_format == "0.0000"
+
+
+@pytest.mark.parametrize("first", [None, "General"])
+def test_named_style_drops_the_old_number_format(book: Path, first: str | None) -> None:
+    def change(ws) -> None:
+        for name in ("A1", "A2"):
+            if first:
+                ws[name].number_format = first
+            ws[name].style = "Normal"
+        assert ws["A1"].number_format == "General"
+        ws["A2"].value = dt.date(2026, 1, 2)
+
+    _edit(book, lambda ws: setattr(ws["A1"], "number_format", "hh:mm:ss"))
+    _edit(book, lambda ws: setattr(ws["A2"], "number_format", "hh:mm:ss"))
+    _edit(book, change)
+    ws = openpyxl.load_workbook(book)["S"]
+    assert ws["A1"].number_format == "General"
+    assert ws["A2"].number_format == "yyyy-mm-dd"
 
 
 def test_copied_style_replaces_the_whole_target_style(book: Path) -> None:

@@ -405,18 +405,22 @@ pub fn cell_xf_count(xml: &str) -> u32 {
 /// it) is expanded to an open/close pair around the new element. The element
 /// takes the section's namespace prefix unless it already has it.
 pub fn inject_into_section(xml: &str, section_tag: &str, new_element: &str) -> (String, u32) {
+    let prefix = find_start_tag(xml, section_tag).map_or("", |(_, prefix)| prefix);
+    if new_element.starts_with(&format!("<{prefix}")) {
+        append_to_section(xml, section_tag, new_element)
+    } else {
+        append_to_section(xml, section_tag, &qualify_tags(new_element, prefix))
+    }
+}
+
+/// [`inject_into_section`] for an element whose tags are already qualified,
+/// such as one copied from the stylesheet, which may use another prefix.
+fn append_to_section(xml: &str, section_tag: &str, new_element: &str) -> (String, u32) {
     // Find the opening tag to update count attribute
     let Some((open_pos, prefix)) = find_start_tag(xml, section_tag) else {
         return (xml.to_string(), 0);
     };
     let close_tag = format!("</{prefix}{section_tag}>");
-    let qualified;
-    let new_element = if new_element.starts_with(&format!("<{prefix}")) {
-        new_element
-    } else {
-        qualified = qualify_tags(new_element, prefix);
-        &qualified
-    };
     let Some(open_len) = xml[open_pos..].find('>') else {
         return (xml.to_string(), 0);
     };
@@ -770,7 +774,7 @@ pub fn apply_format_spec(xml: &str, spec: &FormatSpec, base: u32) -> Result<(Str
     let attrs: Vec<(&str, &str)> = attrs.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let xf = edit_xf(base_xf, &attrs, alignment.as_deref(), protection.as_deref())
         .map_err(|e| e.to_string())?;
-    Ok(inject_into_section(&xml, "cellXfs", &xf))
+    Ok(append_to_section(&xml, "cellXfs", &xf))
 }
 
 #[cfg(test)]

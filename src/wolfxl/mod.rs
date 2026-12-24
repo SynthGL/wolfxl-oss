@@ -2862,7 +2862,7 @@ impl XlsxPatcher {
 
         // Add styles.xml patch if modified
         if let Some(sxml) = styles_xml {
-            let path = "xl/styles.xml".to_string();
+            let path = patcher_workbook::stylesheet_path(&mut zip)?;
             if patcher_workbook::source_zip_has_entry(&mut zip, &path) {
                 save.file_patches.insert(path, sxml.into_bytes());
             } else {

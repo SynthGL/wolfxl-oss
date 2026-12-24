@@ -106,8 +106,10 @@ pub(super) fn apply_cell_edits(
     } else {
         let mut xml = match styles_xml.take() {
             Some(xml) => xml,
-            None => ooxml_util::zip_read_to_string_opt(zip, "xl/styles.xml")?
-                .unwrap_or_else(minimal_styles_xml),
+            None => {
+                let path = super::patcher_workbook::stylesheet_path(zip)?;
+                ooxml_util::zip_read_to_string_opt(zip, &path)?.unwrap_or_else(minimal_styles_xml)
+            }
         };
         let bases = cell_styles(sheet_xml, &formatted).map_err(patch_error)?;
         // An index past the end means the default style. It must not pick up a

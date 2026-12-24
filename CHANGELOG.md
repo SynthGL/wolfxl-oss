@@ -13,7 +13,8 @@
 - Assigning `cell.style` on a loaded workbook now replaces formatting you had
   already read from or set on that cell (#137).
 - Save format edits on loaded workbooks whose stylesheet uses a namespace
-  prefix or is missing; the edits were lost or left the file unreadable (#137).
+  prefix, is stored under another name or is missing; the edits were lost or
+  left the file unreadable (#137).
 
 ### Changed
 

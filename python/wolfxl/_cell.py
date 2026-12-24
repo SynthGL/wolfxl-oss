@@ -586,6 +586,8 @@ class Cell:
             # On a loaded workbook these slots can hold the style being replaced.
             for slot in STYLE_EDIT_BITS:
                 setattr(self, slot, _UNSET)
+            # An unset number format would be read back from the old style.
+            self._number_format = style.number_format or "General"
         for style_attr, cell_attr in (
             ("font", "_font"),
             ("fill", "_fill"),

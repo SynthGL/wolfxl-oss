@@ -65,8 +65,9 @@ pub(super) fn apply_conditional_formatting_phase(
         let xml = ooxml_util::zip_read_to_string(zip, sheet_path)?;
 
         if styles_loaded.is_none() {
-            let raw = ooxml_util::zip_read_to_string_opt(zip, "xl/styles.xml")?
-                .unwrap_or_else(minimal_styles_xml);
+            let path = super::patcher_workbook::stylesheet_path(zip)?;
+            let raw =
+                ooxml_util::zip_read_to_string_opt(zip, &path)?.unwrap_or_else(minimal_styles_xml);
             running_dxf_count = super::conditional_formatting::count_dxfs(&raw);
             styles_loaded = Some(raw);
         }

@@ -65,6 +65,20 @@ pub(crate) fn current_or_empty_rels(
     load_or_empty_rels(zip, path)
 }
 
+/// Path of the stylesheet the workbook's relationships point to, or the
+/// conventional `xl/styles.xml` when there is none in the package.
+pub(crate) fn stylesheet_path(zip: &mut ZipArchive<File>) -> PyResult<String> {
+    let rels = load_or_empty_rels(zip, "xl/_rels/workbook.xml.rels")?;
+    let path = rels
+        .iter()
+        .find(|rel| rel.rel_type.ends_with("/relationships/styles"))
+        .map(|rel| wolfxl_rels::resolve_target("xl", &rel.target));
+    Ok(match path {
+        Some(path) if source_zip_has_entry(zip, &path) => path,
+        _ => "xl/styles.xml".to_string(),
+    })
+}
+
 /// Returns true when the source ZIP contains an entry with the exact name.
 pub(crate) fn source_zip_has_entry<R: Read + Seek>(zip: &mut ZipArchive<R>, name: &str) -> bool {
     zip.by_name(name).is_ok()
