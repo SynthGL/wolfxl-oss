@@ -80,6 +80,28 @@ fn epoch_cell_edits(
     Ok(edits)
 }
 
+fn load_styles_xml(zip: &mut ZipArchive<File>) -> PyResult<String> {
+    let path = super::patcher_workbook::stylesheet_path(zip)?;
+    Ok(ooxml_util::zip_read_to_string_opt(zip, &path)?.unwrap_or_else(minimal_styles_xml))
+}
+
+/// Add the queued named styles to the stylesheet, so that cell formats can
+/// refer to them by name. Returns `None` when there are none.
+pub(super) fn apply_named_styles_phase(
+    patcher: &XlsxPatcher,
+    zip: &mut ZipArchive<File>,
+) -> PyResult<Option<String>> {
+    if patcher.queued_named_styles.is_empty() {
+        return Ok(None);
+    }
+    let mut xml = load_styles_xml(zip)?;
+    for style in &patcher.queued_named_styles {
+        xml = styles::add_named_style(&xml, style)
+            .map_err(|e| PyIOError::new_err(format!("Patch failed: {e}")))?;
+    }
+    Ok(Some(xml))
+}
+
 /// Write one batch of cell edits into a worksheet part.
 ///
 /// A format edit starts from the style the cell has in `sheet_xml`, so the
@@ -106,10 +128,7 @@ pub(super) fn apply_cell_edits(
     } else {
         let mut xml = match styles_xml.take() {
             Some(xml) => xml,
-            None => {
-                let path = super::patcher_workbook::stylesheet_path(zip)?;
-                ooxml_util::zip_read_to_string_opt(zip, &path)?.unwrap_or_else(minimal_styles_xml)
-            }
+            None => load_styles_xml(zip)?,
         };
         let bases = cell_styles(sheet_xml, &formatted).map_err(patch_error)?;
         // An index past the end means the default style. It must not pick up a
@@ -119,7 +138,9 @@ pub(super) fn apply_cell_edits(
         for CellEdit { mut patch, format } in edits {
             if let Some(spec) = format {
                 let base = bases[&(patch.row, patch.col)];
-                let key = (if base < existing { base } else { u32::MAX }, spec);
+                // A replaced style does not depend on the cell's own.
+                let keep_base = base < existing && !spec.replace;
+                let key = (if keep_base { base } else { u32::MAX }, spec);
                 let target = match targets.get(&key) {
                     Some(&target) => target,
                     None => {

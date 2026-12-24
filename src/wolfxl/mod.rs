@@ -83,16 +83,15 @@ use patcher_models::{
     SheetCopyOp, SheetCreateOp, StructuralOp,
 };
 use patcher_payload::{
-    dict_to_border_spec, dict_to_format_spec, dict_to_threaded_entry, extract_bool,
-    extract_cf_rule, extract_f64, extract_str, extract_u32, parse_workbook_security_payload,
-    py_runs_to_rust,
+    dict_to_format_spec, dict_to_threaded_entry, extract_bool, extract_cf_rule, extract_f64,
+    extract_str, extract_u32, parse_workbook_security_payload, py_runs_to_rust,
 };
 use patcher_save::{open_source_zip, SaveWorkspace};
 use patcher_workbook::{
     load_or_empty_rels, replace_first_occurrence, sheet_rels_path_for, xml_escape_attr,
 };
 use sheet_patcher::{CellPatch, CellValue};
-use styles::FormatSpec;
+use styles::{FormatSpec, NamedStyleSpec};
 use validations::DataValidationPatch;
 use wolfxl_merger::SheetBlock;
 use wolfxl_rels::RelsGraph;
@@ -110,6 +109,8 @@ pub struct XlsxPatcher {
     value_patches: HashMap<(String, String), CellPatch>,
     /// Queued cell format changes: (sheet, "A1") → FormatSpec.
     format_patches: HashMap<(String, String), FormatSpec>,
+    /// Named styles added since load, written before any cell format.
+    queued_named_styles: Vec<NamedStyleSpec>,
     /// Queued mutations to `*.rels` parts. Key: ZIP entry path (e.g.
     /// `xl/worksheets/_rels/sheet1.xml.rels`). The save loop serializes the
     /// graph and writes it in place of the original entry. Populated by
@@ -529,6 +530,7 @@ impl XlsxPatcher {
             sheet_paths,
             value_patches: HashMap::new(),
             format_patches: HashMap::new(),
+            queued_named_styles: Vec::new(),
             rels_patches: HashMap::new(),
             queued_blocks: HashMap::new(),
             queued_dv_patches: HashMap::new(),
@@ -785,9 +787,9 @@ impl XlsxPatcher {
 
     /// Queue a cell format change.
     ///
-    /// `format_dict` matches the ExcelBench format dict:
-    ///   {"bold": true, "font_size": 14, "font_name": "Arial", "font_color": "#FF0000",
-    ///    "bg_color": "#00FF00", "number_format": "$#,##0", ...}
+    /// `format_dict` maps each assigned part (`font`, `fill`, `border`,
+    /// `alignment`, `protection`) to its unprefixed stylesheet element, or to
+    /// `""` for the workbook default, and `number_format` to a format code.
     fn queue_format(
         &mut self,
         sheet: &str,
@@ -887,18 +889,22 @@ impl XlsxPatcher {
         Ok(())
     }
 
-    /// Queue a cell border change.
-    fn queue_border(
+    /// Queue a named cell style, replacing one queued earlier under the name.
+    fn queue_named_style(
         &mut self,
-        sheet: &str,
-        cell: &str,
-        border_dict: &Bound<'_, PyDict>,
+        name: String,
+        format_dict: &Bound<'_, PyDict>,
+        builtin_id: Option<u32>,
+        hidden: bool,
     ) -> PyResult<()> {
-        let border = dict_to_border_spec(border_dict)?;
-        // Merge with existing format patch or create new one
-        let key = (sheet.to_string(), cell.to_string());
-        let spec = self.format_patches.entry(key).or_default();
-        spec.border = Some(border);
+        let format = dict_to_format_spec(format_dict)?;
+        self.queued_named_styles.retain(|style| style.name != name);
+        self.queued_named_styles.push(NamedStyleSpec {
+            name,
+            builtin_id,
+            hidden,
+            format,
+        });
         Ok(())
     }
 
@@ -2358,7 +2364,7 @@ impl XlsxPatcher {
         let first_cell_batch = cell_batches
             .next()
             .expect("cell edit batches include the open epoch");
-        let mut styles_xml: Option<String> = None;
+        let mut styles_xml = patcher_cells::apply_named_styles_phase(self, &mut zip)?;
 
         // --- Phase 2.5: Build <dataValidations> blocks from queued DV
         // patches (RFC-025).  Each queued sheet gets exactly one

@@ -1866,6 +1866,7 @@ fn quote_sheet_token(token: &str) -> String {
 pub(super) fn has_pending_save_work(patcher: &XlsxPatcher) -> bool {
     !patcher.value_patches.is_empty()
         || !patcher.format_patches.is_empty()
+        || !patcher.queued_named_styles.is_empty()
         || !patcher.rels_patches.is_empty()
         || !patcher.queued_blocks.is_empty()
         || !patcher.queued_dv_patches.is_empty()
@@ -1929,6 +1930,7 @@ fn reset_after_in_place_save(patcher: &mut XlsxPatcher) {
     patcher.queued_content_type_ops.clear();
     patcher.value_patches.clear();
     patcher.format_patches.clear();
+    patcher.queued_named_styles.clear();
     patcher.sealed_cell_epochs.clear();
     patcher.queued_structural_ops.clear();
 }

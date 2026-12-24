@@ -2,38 +2,33 @@
 
 from __future__ import annotations
 
+from collections.abc import Hashable
 from typing import TYPE_CHECKING, Any
+from xml.sax.saxutils import quoteattr
 
+from wolfxl._styles import PatternFill
 from wolfxl._utils import rowcol_to_a1
 from wolfxl.utils.datetime import to_excel
 
 if TYPE_CHECKING:
     from wolfxl._worksheet import Worksheet
 
+_STYLE_PARTS = ("font", "fill", "alignment", "number_format", "protection", "border")
+
 
 def flush_to_patcher(
     ws: Worksheet,
     patcher: Any,
     python_value_to_payload: Any,
-    font_to_format_dict: Any,
-    fill_to_format_dict: Any,
-    alignment_to_format_dict: Any,
-    border_to_rust_dict: Any,
     rich_text_to_runs_payload: Any,
-    protection_to_format_dict: Any,
 ) -> None:
     """Flush dirty worksheet cells to the ``XlsxPatcher`` backend."""
     from wolfxl.cell.cell import ArrayFormula, DataTableFormula
     from wolfxl.cell.rich_text import CellRichText
 
-    style_serializers = (
-        ("font", "_font", font_to_format_dict),
-        ("fill", "_fill", fill_to_format_dict),
-        ("alignment", "_alignment", alignment_to_format_dict),
-        ("number_format", "_number_format", lambda code: {"number_format": code}),
-        ("protection", "_protection", protection_to_format_dict),
-        ("border", "_border", border_to_rust_dict),
-    )
+    # Style XML by part and value, or by object id for unhashable values, which
+    # the cells keep alive.
+    style_xml: dict[tuple[str, Any], str] = {}
     spill_children: set[tuple[int, int]] = {
         key
         for key, (kind, _payload) in ws._pending_array_formulas.items()  # noqa: SLF001
@@ -93,7 +88,7 @@ def flush_to_patcher(
                 )
 
         if cell._format_dirty:  # noqa: SLF001
-            _queue_cell_format(ws, patcher, cell, coord, style_serializers)
+            _queue_cell_format(ws, patcher, cell, coord, style_xml)
 
     for row, col in spill_children:
         coord = rowcol_to_a1(row, col)
@@ -104,42 +99,82 @@ def flush_to_patcher(
         )
 
 
+def flush_named_styles(wb: Any, patcher: Any) -> None:
+    """Queue the named styles added since load, for the file's style tables.
+
+    A style is queued again only when it changed. The patcher keeps queued
+    styles until a save over the source file has written them.
+    """
+    for style in wb._added_named_styles:  # noqa: SLF001
+        parts = {part: _style_part(part, getattr(style, part)) for part in _STYLE_PARTS}
+        fmt = {part: value for part, value in parts.items() if value}
+        payload = (fmt, style.builtinId, bool(style.hidden))
+        if wb._queued_named_styles.get(style.name) != payload:  # noqa: SLF001
+            patcher.queue_named_style(style.name, *payload)
+            wb._queued_named_styles[style.name] = payload  # noqa: SLF001
+
+
+def _style_part(part: str, value: Any) -> str:
+    """Return a style part as stylesheet XML, or "" for the workbook default.
+
+    A number format is its format code.
+    """
+    if part == "number_format":
+        return value or "General"
+    if value is None:
+        return ""
+    if isinstance(value, PatternFill) and value.patternType is None:
+        if value._fg_hex() is None:  # noqa: SLF001
+            return ""
+        # A color without a pattern is a solid fill, as in new workbooks.
+        value = PatternFill("solid", fgColor=value.fgColor, bgColor=value.bgColor)
+    node = value.to_tree()
+    return _element_xml(node) if node.attrib or len(node) else ""
+
+
+def _element_xml(node: Any) -> str:
+    # Style parts mix lxml and stdlib elements, so neither ``tostring`` fits all.
+    attrs = "".join(f" {key}={quoteattr(value)}" for key, value in node.attrib.items())
+    children = "".join(_element_xml(child) for child in node)
+    if not children:
+        return f"<{node.tag}{attrs}/>"
+    return f"<{node.tag}{attrs}>{children}</{node.tag}>"
+
+
 def _queue_cell_format(
     ws: Worksheet,
     patcher: Any,
     cell: Any,
     coord: str,
-    style_serializers: Any,
+    style_xml: dict[tuple[str, Any], str],
 ) -> None:
     """Queue the style parts assigned on ``cell``; the patcher keeps the rest."""
     from wolfxl._cell import _UNSET, STYLE_EDIT_BITS, STYLE_REPLACED
 
     edits = getattr(cell, "_style_edits", 0)
     replaced = bool(edits & STYLE_REPLACED)
-    fmt: dict[str, Any] = {}
-    border: dict[str, Any] = {}
-    cleared: list[str] = []
-    for part, slot, serialize in style_serializers:
+    named_style = getattr(cell, "_named_style", _UNSET)
+    if replaced and isinstance(named_style, str):
+        # The patcher copies the style's own formatting from the stylesheet, so
+        # only the parts assigned after the style are sent.
+        named = {"replace_style": True, "named_style": named_style}
+        replaced = False
+    else:
+        named = {}
+    fmt: dict[str, Any] = named
+    for part in _STYLE_PARTS:
+        slot = f"_{part}"
         if not replaced and not edits & STYLE_EDIT_BITS[slot]:
             continue
         value = getattr(cell, slot, _UNSET)
-        payload = {} if value is _UNSET or value is None else serialize(value)
-        if not payload:
-            cleared.append(part)
-        elif part == "border":
-            border = payload
-        else:
-            fmt.update(payload)
+        key = (part, value if isinstance(value, Hashable) else id(value))
+        if key not in style_xml:
+            style_xml[key] = _style_part(part, None if value is _UNSET else value)
+        fmt[part] = style_xml[key]
     if replaced:
-        if not fmt and not border:
-            return
         fmt["replace_style"] = True
-    elif cleared:
-        fmt["cleared"] = cleared
     if fmt:
         patcher.queue_format(ws._title, coord, fmt)  # noqa: SLF001
-    if border:
-        patcher.queue_border(ws._title, coord, border)  # noqa: SLF001
 
 
 def _payload_for_cell(

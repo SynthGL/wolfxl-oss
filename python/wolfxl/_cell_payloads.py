@@ -356,8 +356,8 @@ def border_to_rust_dict(border: Border) -> dict[str, Any]:
     """
     d: dict[str, Any] = {}
     for edge_name in ("left", "right", "top", "bottom"):
-        side: Side = getattr(border, edge_name)
-        if side.style:
+        side: Side | None = getattr(border, edge_name)
+        if side is not None and side.style:
             edge: dict[str, str] = {"style": side.style}
             color = side._color_hex()  # noqa: SLF001
             if color:
@@ -366,8 +366,8 @@ def border_to_rust_dict(border: Border) -> dict[str, Any]:
                 edge["color"] = "#000000"
             d[edge_name] = edge
 
-    diagonal: Side = border.diagonal
-    if diagonal.style and (border.diagonalUp or border.diagonalDown):
+    diagonal: Side | None = border.diagonal
+    if diagonal is not None and diagonal.style and (border.diagonalUp or border.diagonalDown):
         diag_edge: dict[str, str] = {"style": diagonal.style}
         diag_color = diagonal._color_hex()  # noqa: SLF001
         diag_edge["color"] = diag_color if diag_color else "#000000"

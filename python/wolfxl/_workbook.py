@@ -576,7 +576,8 @@ class Workbook:
         """Return openpyxl-shaped named-style names."""
         read_names = self._read_style_names()
         if read_names is not None:
-            return read_names
+            added = [style.name for style in self._added_named_styles]
+            return read_names + [name for name in added if name not in read_names]
         return ["Normal"] + [style.name for style in self._named_style_registry().user_styles()]
 
     def _read_style_names(self) -> list[str] | None:
@@ -807,25 +808,9 @@ class Workbook:
         if not isinstance(style, NamedStyle) and hasattr(style, "name"):
             style = NamedStyle(name=str(style.name))
         self._named_style_registry().append(style)
+        self._added_named_styles.append(style)
         if hasattr(style, "bind"):
             style.bind(self)
-
-    def _has_named_style(self, name: str) -> bool:
-        """Return True if ``name`` is a registered named style.
-
-        ``"Normal"`` always resolves to True (Excel's reserved default,
-        always present in the cellStyles table). Other names must have
-        been registered via :meth:`add_named_style` or read in from the
-        source workbook on load.
-        """
-        if name in self._named_style_registry():
-            return True
-        if name in self._named_style_names():
-            return True
-        return any(
-            getattr(style, "name", None) == name
-            for style in self._named_style_registry().user_styles()
-        )
 
     def create_chartsheet(self, title: str | None = None, index: int | None = None) -> Any:
         """Create a chartsheet tab."""

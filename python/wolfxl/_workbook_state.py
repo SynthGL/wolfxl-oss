@@ -434,6 +434,8 @@ def initialize_pending_state(wb: Any) -> None:
     wb._custom_doc_props_dirty = False
     wb._defined_names_cache = None
     wb._named_styles_registry = None
+    wb._added_named_styles = []
+    wb._queued_named_styles = {}
     wb._style_names_cache = None
     wb._pending_defined_names = {}
     wb._security = None

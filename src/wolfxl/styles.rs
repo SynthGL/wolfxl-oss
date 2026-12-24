@@ -31,76 +31,29 @@ pub struct XfEntry {
     pub border_id: u32,
 }
 
-/// Font specification for creating a new `<font>` element.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-pub struct FontSpec {
-    pub bold: bool,
-    pub italic: bool,
-    pub underline: bool,
-    pub strikethrough: bool,
-    pub name: Option<String>,
-    pub size: Option<String>, // points as written to <sz val>, e.g. "11" or "10.5"
-    pub color_rgb: Option<String>, // "FFRRGGBB"
-}
-
-/// Fill specification for creating a new `<fill>` element.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-pub struct FillSpec {
-    pub pattern_type: String,         // "solid", "none", etc.
-    pub fg_color_rgb: Option<String>, // "FFRRGGBB"
-}
-
-/// Border side.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-pub struct BorderSideSpec {
-    pub style: Option<String>,     // "thin", "medium", "thick", etc.
-    pub color_rgb: Option<String>, // "FFRRGGBB"
-}
-
-/// Border specification for creating a new `<border>` element.
-///
-/// `diagonal` carries the single `<diagonal>` child shared by both
-/// directions; `diagonal_up` and `diagonal_down` are the boolean
-/// `diagonalUp` / `diagonalDown` attrs on the parent `<border>`,
-/// gating which direction(s) Excel renders.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-pub struct BorderSpec {
-    pub left: BorderSideSpec,
-    pub right: BorderSideSpec,
-    pub top: BorderSideSpec,
-    pub bottom: BorderSideSpec,
-    pub diagonal: BorderSideSpec,
-    pub diagonal_up: bool,
-    pub diagonal_down: bool,
-}
-
-/// Alignment specification.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-pub struct AlignmentSpec {
-    pub horizontal: Option<String>,
-    pub vertical: Option<String>,
-    pub wrap_text: bool,
-    pub indent: u32,
-    pub text_rotation: u32,
-}
-
-/// Cell protection specification.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-pub struct ProtectionSpec {
-    pub locked: bool,
+/// A named cell style to add to the stylesheet.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NamedStyleSpec {
+    pub name: String,
+    pub builtin_id: Option<u32>,
     pub hidden: bool,
+    pub format: FormatSpec,
 }
 
-/// A cell format edit. `None` leaves that part of the cell's style alone.
+/// A cell format edit. `None` leaves that part of the cell's style alone. A
+/// part is its unprefixed stylesheet element, or empty for the default.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct FormatSpec {
-    /// Start from the default cell format instead of the cell's own.
+    /// Start from `named_style`, or from the default cell format without one,
+    /// instead of the cell's own format.
     pub replace: bool,
-    pub font: Option<FontSpec>,
-    pub fill: Option<FillSpec>,
-    pub border: Option<BorderSpec>,
-    pub alignment: Option<AlignmentSpec>,
-    pub protection: Option<ProtectionSpec>,
+    /// Named style the cell refers to. Only read when `replace` is set.
+    pub named_style: Option<String>,
+    pub font: Option<String>,
+    pub fill: Option<String>,
+    pub border: Option<String>,
+    pub alignment: Option<String>,
+    pub protection: Option<String>,
     pub number_format: Option<String>,
 }
 
@@ -228,107 +181,6 @@ pub fn count_section_elements(xml: &str, section_tag: &str) -> (u32, u64) {
     }
 
     (count, end_offset)
-}
-
-/// Generate `<font>` XML element from a FontSpec.
-pub fn font_to_xml(spec: &FontSpec) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    if spec.bold {
-        parts.push("<b/>".to_string());
-    }
-    if spec.italic {
-        parts.push("<i/>".to_string());
-    }
-    if spec.underline {
-        parts.push("<u/>".to_string());
-    }
-    if spec.strikethrough {
-        parts.push("<strike/>".to_string());
-    }
-    if let Some(sz) = &spec.size {
-        parts.push(format!("<sz val=\"{sz}\"/>"));
-    }
-    if let Some(ref rgb) = spec.color_rgb {
-        parts.push(format!("<color rgb=\"{rgb}\"/>"));
-    }
-    if let Some(ref name) = spec.name {
-        parts.push(format!("<name val=\"{name}\"/>"));
-    }
-    format!("<font>{}</font>", parts.join(""))
-}
-
-/// Generate `<fill>` XML element from a FillSpec.
-pub fn fill_to_xml(spec: &FillSpec) -> String {
-    let mut inner = format!("<patternFill patternType=\"{}\"", spec.pattern_type);
-    if let Some(ref rgb) = spec.fg_color_rgb {
-        inner.push_str(&format!("><fgColor rgb=\"{rgb}\"/></patternFill>"));
-    } else {
-        inner.push_str("/>");
-    }
-    format!("<fill>{inner}</fill>")
-}
-
-/// Generate `<border>` XML element from a BorderSpec.
-pub fn border_to_xml(spec: &BorderSpec) -> String {
-    fn side_xml(tag: &str, side: &BorderSideSpec) -> String {
-        match (&side.style, &side.color_rgb) {
-            (Some(style), Some(rgb)) => {
-                format!("<{tag} style=\"{style}\"><color rgb=\"{rgb}\"/></{tag}>")
-            }
-            (Some(style), None) => format!("<{tag} style=\"{style}\"/>"),
-            _ => format!("<{tag}/>"),
-        }
-    }
-
-    let left = side_xml("left", &spec.left);
-    let right = side_xml("right", &spec.right);
-    let top = side_xml("top", &spec.top);
-    let bottom = side_xml("bottom", &spec.bottom);
-    let diagonal = side_xml("diagonal", &spec.diagonal);
-
-    let mut border_attrs = String::new();
-    if spec.diagonal_up {
-        border_attrs.push_str(" diagonalUp=\"1\"");
-    }
-    if spec.diagonal_down {
-        border_attrs.push_str(" diagonalDown=\"1\"");
-    }
-
-    format!("<border{border_attrs}>{left}{right}{top}{bottom}{diagonal}</border>")
-}
-
-/// Generate the `<alignment>` child of an `<xf>`, or nothing for the default.
-fn alignment_to_xml(align: &AlignmentSpec) -> String {
-    let mut attrs = String::new();
-    if let Some(ref h) = align.horizontal {
-        attrs.push_str(&format!(" horizontal=\"{h}\""));
-    }
-    if let Some(ref v) = align.vertical {
-        attrs.push_str(&format!(" vertical=\"{v}\""));
-    }
-    if align.wrap_text {
-        attrs.push_str(" wrapText=\"1\"");
-    }
-    if align.indent > 0 {
-        attrs.push_str(&format!(" indent=\"{}\"", align.indent));
-    }
-    if align.text_rotation > 0 {
-        attrs.push_str(&format!(" textRotation=\"{}\"", align.text_rotation));
-    }
-    if attrs.is_empty() {
-        attrs
-    } else {
-        format!("<alignment{attrs}/>")
-    }
-}
-
-/// Generate the `<protection>` child of an `<xf>`.
-fn protection_to_xml(protection: &ProtectionSpec) -> String {
-    format!(
-        "<protection locked=\"{}\" hidden=\"{}\"/>",
-        u8::from(protection.locked),
-        u8::from(protection.hidden)
-    )
 }
 
 // ---------------------------------------------------------------------------
@@ -671,25 +523,28 @@ fn xml_escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// The `<xf>` at `index` in `<cellXfs>`, as written in the part.
-fn cell_xf(xml: &str, index: u32) -> Result<Option<&str>, String> {
+const DEFAULT_XF: &str = r#"<xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>"#;
+
+/// The `<xf>` at `index` in `section` (`cellXfs` or `cellStyleXfs`), as
+/// written in the part.
+fn section_xf<'a>(xml: &'a str, section: &str, index: u32) -> Result<Option<&'a str>, String> {
     let xml = xml.strip_prefix('\u{FEFF}').unwrap_or(xml);
     let mut reader = XmlReader::from_str(xml);
-    let mut in_cellxfs = false;
+    let mut in_section = false;
     let mut next = 0;
     loop {
         let start = reader.buffer_position() as usize;
         match reader.read_event().map_err(|e| e.to_string())? {
-            Event::Start(e) if e.local_name().as_ref() == "cellXfs" => in_cellxfs = true,
-            Event::End(e) if e.local_name().as_ref() == "cellXfs" => return Ok(None),
-            Event::Start(e) if in_cellxfs => {
+            Event::Start(e) if e.local_name().as_ref() == section => in_section = true,
+            Event::End(e) if e.local_name().as_ref() == section => return Ok(None),
+            Event::Start(e) if in_section => {
                 reader.read_to_end(e.name()).map_err(|e| e.to_string())?;
                 if next == index {
                     return Ok(Some(&xml[start..reader.buffer_position() as usize]));
                 }
                 next += 1;
             }
-            Event::Empty(_) if in_cellxfs => {
+            Event::Empty(_) if in_section => {
                 if next == index {
                     return Ok(Some(&xml[start..reader.buffer_position() as usize]));
                 }
@@ -701,23 +556,155 @@ fn cell_xf(xml: &str, index: u32) -> Result<Option<&str>, String> {
     }
 }
 
+/// Index in `<cellStyleXfs>` of the named style `name`.
+fn named_style_xf_id(xml: &str, name: &str) -> Result<Option<u32>, String> {
+    let mut reader = XmlReader::from_str(xml);
+    loop {
+        match reader.read_event().map_err(|e| e.to_string())? {
+            Event::Start(e) | Event::Empty(e)
+                if e.local_name().as_ref() == "cellStyle"
+                    && attr_value(&e, b"name").as_deref() == Some(name) =>
+            {
+                return Ok(attr_value(&e, b"xfId").and_then(|id| id.parse().ok()));
+            }
+            Event::Eof => return Ok(None),
+            _ => {}
+        }
+    }
+}
+
+/// The cell format that shows the named style `name` and refers to it, or
+/// `None` when the stylesheet does not have the style.
+///
+/// The style's `apply*` flags are left out. On a style they say which parts it
+/// carries; on a cell they say which parts differ from its style.
+fn named_style_cell_xf(xml: &str, name: &str) -> Result<Option<String>, String> {
+    let Some(xf_id) = named_style_xf_id(xml, name)? else {
+        return Ok(None);
+    };
+    let Some(style_xf) = section_xf(xml, "cellStyleXfs", xf_id)? else {
+        return Ok(None);
+    };
+    let mut reader = XmlReader::from_str(style_xf);
+    let (Event::Start(tag) | Event::Empty(tag)) = reader.read_event().map_err(|e| e.to_string())?
+    else {
+        return Ok(None);
+    };
+    let children_start = reader.buffer_position() as usize;
+    let children = style_xf
+        .rfind("</")
+        .and_then(|end| style_xf.get(children_start..end))
+        .unwrap_or("");
+    let tag_name = tag.name();
+    let tag_name = tag_name.as_ref();
+
+    let mut xf = format!("<{tag_name}");
+    for id in ["numFmtId", "fontId", "fillId", "borderId"] {
+        let value = attr_value(&tag, id.as_bytes())
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(0);
+        xf.push_str(&format!(" {id}=\"{value}\""));
+    }
+    xf.push_str(&format!(" xfId=\"{xf_id}\""));
+    for (child, flag) in [
+        ("alignment", "applyAlignment"),
+        ("protection", "applyProtection"),
+    ] {
+        if find_start_tag(children, child).is_some() {
+            xf.push_str(&format!(" {flag}=\"1\""));
+        }
+    }
+    if children.is_empty() {
+        xf.push_str("/>");
+    } else {
+        xf.push_str(&format!(">{children}</{tag_name}>"));
+    }
+    Ok(Some(xf))
+}
+
+/// Add a named style to styles.xml, or give the one by that name its new
+/// formatting. Cells that already use it keep theirs until it is reassigned.
+pub fn add_named_style(xml: &str, style: &NamedStyleSpec) -> Result<String, String> {
+    if let Some(xf_id) = named_style_xf_id(xml, &style.name)? {
+        let prefix = find_start_tag(xml, "cellStyleXfs").map_or("", |(_, prefix)| prefix);
+        let default_xf = qualify_tags(DEFAULT_XF, prefix);
+        let (xml, xf) = add_format_parts(xml.to_string(), &style.format, &default_xf, prefix)?;
+        let Some(old) = section_xf(&xml, "cellStyleXfs", xf_id)? else {
+            return Ok(xml);
+        };
+        let start = old.as_ptr() as usize - xml.as_ptr() as usize;
+        return Ok([&xml[..start], &xf, &xml[start + old.len()..]].concat());
+    }
+    let Some((cell_xfs, prefix)) = find_start_tag(xml, "cellXfs") else {
+        return Err("styles part has no cellXfs collection".to_string());
+    };
+    let prefix = prefix.to_string();
+    let mut xml = xml.to_string();
+    if find_start_tag(&xml, "cellStyleXfs").is_none() {
+        let section = format!("<cellStyleXfs count=\"1\">{DEFAULT_XF}</cellStyleXfs>");
+        xml.insert_str(cell_xfs, &qualify_tags(&section, &prefix));
+    }
+    if find_start_tag(&xml, "cellStyles").is_none() {
+        let section = r#"<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>"#;
+        let end = section_end(&xml, "cellXfs").ok_or("cellXfs collection is not closed")?;
+        xml.insert_str(end, &qualify_tags(section, &prefix));
+    }
+
+    let default_xf = qualify_tags(DEFAULT_XF, &prefix);
+    let (xml, xf) = add_format_parts(xml, &style.format, &default_xf, &prefix)?;
+    let (xml, xf_id) = append_to_section(&xml, "cellStyleXfs", &xf);
+    let mut entry = format!(
+        "<cellStyle name=\"{}\" xfId=\"{xf_id}\"",
+        xml_escape(&style.name)
+    );
+    if let Some(id) = style.builtin_id {
+        entry.push_str(&format!(" builtinId=\"{id}\""));
+    }
+    if style.hidden {
+        entry.push_str(" hidden=\"1\"");
+    }
+    entry.push_str("/>");
+    Ok(inject_into_section(&xml, "cellStyles", &entry).0)
+}
+
+/// Offset just past the end of `section`.
+fn section_end(xml: &str, section: &str) -> Option<usize> {
+    let (open, prefix) = find_start_tag(xml, section)?;
+    let open_end = open + xml[open..].find('>')? + 1;
+    if xml[..open_end].ends_with("/>") {
+        return Some(open_end);
+    }
+    let close = format!("</{prefix}{section}>");
+    Some(open_end + xml[open_end..].find(&close)? + close.len())
+}
+
 /// Add a cell format to styles.xml: the format at index `base` with the parts
 /// named by `spec` replaced. Returns the updated XML and the new xf index.
 ///
 /// Parts `spec` leaves out keep pointing at the font, fill, border and number
 /// format entries `base` uses, so they are never re-serialized. With
-/// `spec.replace` they get the default instead. A part set to its empty value
-/// is cleared.
+/// `spec.replace` they come from `spec.named_style`, or get the default
+/// without one. A part set to its empty value is cleared.
 pub fn apply_format_spec(xml: &str, spec: &FormatSpec, base: u32) -> Result<(String, u32), String> {
-    const DEFAULT_XF: &str = r#"<xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>"#;
     let prefix = find_start_tag(xml, "cellXfs").map_or("", |(_, prefix)| prefix);
-    let default_xf = qualify_tags(DEFAULT_XF, prefix);
-    let base_xf = if spec.replace {
-        default_xf.as_str()
-    } else {
-        cell_xf(xml, base)?.unwrap_or(&default_xf)
-    };
-    let mut xml = xml.to_string();
+    let base_xf = match &spec.named_style {
+        Some(name) if spec.replace => named_style_cell_xf(xml, name)?,
+        _ if spec.replace => None,
+        _ => section_xf(xml, "cellXfs", base)?.map(str::to_string),
+    }
+    .unwrap_or_else(|| qualify_tags(DEFAULT_XF, prefix));
+    let (updated, xf) = add_format_parts(xml.to_string(), spec, &base_xf, prefix)?;
+    Ok(append_to_section(&updated, "cellXfs", &xf))
+}
+
+/// Add the parts named by `spec` to their collections. Returns the updated XML
+/// and a copy of `base_xf` that refers to them.
+fn add_format_parts(
+    mut xml: String,
+    spec: &FormatSpec,
+    base_xf: &str,
+    prefix: &str,
+) -> Result<(String, String), String> {
     let mut attrs: Vec<(&str, String)> = Vec::new();
 
     if let Some(ref code) = spec.number_format {
@@ -726,32 +713,38 @@ pub fn apply_format_spec(xml: &str, spec: &FormatSpec, base: u32) -> Result<(Str
         attrs.push(("numFmtId", id.to_string()));
         attrs.push(("applyNumberFormat", "1".to_string()));
     }
-    if let Some(ref font) = spec.font {
+    if let Some(font) = &spec.font {
         // Font 0 is the workbook's default font.
-        let id = if *font == FontSpec::default() {
+        let id = if font.is_empty() {
             0
         } else {
-            let (updated, id) = inject_into_section(&xml, "fonts", &font_to_xml(font));
+            let (updated, id) = inject_into_section(&xml, "fonts", font);
             xml = updated;
             id
         };
         attrs.push(("fontId", id.to_string()));
         attrs.push(("applyFont", "1".to_string()));
     }
-    if let Some(ref fill) = spec.fill {
+    if let Some(fill) = &spec.fill {
         // Fill 0 is always "no fill".
-        let id = if *fill == FillSpec::default() {
+        let id = if fill.is_empty() {
             0
         } else {
-            let (updated, id) = inject_into_section(&xml, "fills", &fill_to_xml(fill));
+            let (updated, id) = inject_into_section(&xml, "fills", fill);
             xml = updated;
             id
         };
         attrs.push(("fillId", id.to_string()));
         attrs.push(("applyFill", "1".to_string()));
     }
-    if let Some(ref border) = spec.border {
-        let (updated, id) = inject_into_section(&xml, "borders", &border_to_xml(border));
+    if let Some(border) = &spec.border {
+        // Border 0 is not always empty.
+        let border = if border.is_empty() {
+            "<border><left/><right/><top/><bottom/><diagonal/></border>"
+        } else {
+            border
+        };
+        let (updated, id) = inject_into_section(&xml, "borders", border);
         xml = updated;
         attrs.push(("borderId", id.to_string()));
         attrs.push(("applyBorder", "1".to_string()));
@@ -759,14 +752,14 @@ pub fn apply_format_spec(xml: &str, spec: &FormatSpec, base: u32) -> Result<(Str
     let alignment = spec
         .alignment
         .as_ref()
-        .map(|alignment| qualify_tags(&alignment_to_xml(alignment), prefix));
+        .map(|alignment| qualify_tags(alignment, prefix));
     if alignment.is_some() {
         attrs.push(("applyAlignment", "1".to_string()));
     }
     let protection = spec
         .protection
         .as_ref()
-        .map(|protection| qualify_tags(&protection_to_xml(protection), prefix));
+        .map(|protection| qualify_tags(protection, prefix));
     if protection.is_some() {
         attrs.push(("applyProtection", "1".to_string()));
     }
@@ -774,7 +767,7 @@ pub fn apply_format_spec(xml: &str, spec: &FormatSpec, base: u32) -> Result<(Str
     let attrs: Vec<(&str, &str)> = attrs.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let xf = edit_xf(base_xf, &attrs, alignment.as_deref(), protection.as_deref())
         .map_err(|e| e.to_string())?;
-    Ok(append_to_section(&xml, "cellXfs", &xf))
+    Ok((xml, xf))
 }
 
 #[cfg(test)]
@@ -807,27 +800,17 @@ mod tests {
 
     #[test]
     fn test_inject_font() {
-        let spec = FontSpec {
-            bold: true,
-            size: Some("14".to_string()),
-            name: Some("Arial".to_string()),
-            ..Default::default()
-        };
-        let (updated, idx) = inject_into_section(MINIMAL_STYLES, "fonts", &font_to_xml(&spec));
+        let font = r#"<font><b/><sz val="14"/><name val="Arial"/></font>"#;
+        let (updated, idx) = inject_into_section(MINIMAL_STYLES, "fonts", font);
         assert_eq!(idx, 1); // second font
         assert!(updated.contains("count=\"2\""));
-        assert!(updated.contains("<b/>"));
-        assert!(updated.contains("<sz val=\"14\"/>"));
-        assert!(updated.contains("<name val=\"Arial\"/>"));
+        assert!(updated.contains(&format!("{font}</fonts>")));
     }
 
     #[test]
     fn test_inject_fill() {
-        let spec = FillSpec {
-            pattern_type: "solid".to_string(),
-            fg_color_rgb: Some("FFFF0000".to_string()),
-        };
-        let (updated, idx) = inject_into_section(MINIMAL_STYLES, "fills", &fill_to_xml(&spec));
+        let fill = r#"<fill><patternFill patternType="solid"><fgColor rgb="FFFF0000"/></patternFill></fill>"#;
+        let (updated, idx) = inject_into_section(MINIMAL_STYLES, "fills", fill);
         assert_eq!(idx, 2); // third fill (after none + gray125)
         assert!(updated.contains("count=\"3\""));
         assert!(updated.contains("FFFF0000"));
@@ -836,14 +819,8 @@ mod tests {
     #[test]
     fn test_apply_format_spec_full() {
         let spec = FormatSpec {
-            font: Some(FontSpec {
-                bold: true,
-                ..Default::default()
-            }),
-            fill: Some(FillSpec {
-                pattern_type: "solid".to_string(),
-                fg_color_rgb: Some("FF00FF00".to_string()),
-            }),
+            font: Some("<font><b/></font>".to_string()),
+            fill: Some(r#"<fill><patternFill patternType="solid"/></fill>"#.to_string()),
             ..Default::default()
         };
         let (updated, xf_idx) = apply_format_spec(MINIMAL_STYLES, &spec, 0).unwrap();
@@ -886,13 +863,8 @@ mod tests {
 
     #[test]
     fn test_xf_with_alignment() {
-        let align = AlignmentSpec {
-            horizontal: Some("center".to_string()),
-            wrap_text: true,
-            ..Default::default()
-        };
         let spec = FormatSpec {
-            alignment: Some(align),
+            alignment: Some(r#"<alignment horizontal="center" wrapText="1"/>"#.to_string()),
             ..Default::default()
         };
         let (xf, _) = apply_format_spec(MINIMAL_STYLES, &spec, 0).unwrap();
@@ -903,12 +875,8 @@ mod tests {
 
     #[test]
     fn test_xf_with_protection() {
-        let prot = ProtectionSpec {
-            locked: false,
-            hidden: true,
-        };
         let spec = FormatSpec {
-            protection: Some(prot),
+            protection: Some(r#"<protection locked="0" hidden="1"/>"#.to_string()),
             ..Default::default()
         };
         let (xf, _) = apply_format_spec(MINIMAL_STYLES, &spec, 0).unwrap();
