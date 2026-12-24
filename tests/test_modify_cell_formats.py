@@ -260,6 +260,27 @@ def test_edits_use_the_stylesheet_the_workbook_points_to(book: Path) -> None:
     assert _changed(before, _parts(book)) == {"number_format"}
 
 
+def test_edits_ignore_a_vendor_relationship_that_resembles_the_stylesheet(book: Path) -> None:
+    vendor = (
+        '<Relationship Id="rIdV" Type="https://example.org/relationships/styles"'
+        ' Target="vendorStyles.xml"/>'
+    )
+
+    def add_vendor(name: str, text: str) -> str:
+        if name != "xl/_rels/workbook.xml.rels":
+            return text
+        return re.sub(r"(<Relationships\b[^>]*>)", rf"\1{vendor}", text)
+
+    _rewrite(book, add_vendor)
+    with zipfile.ZipFile(book, "a") as out:
+        out.writestr("xl/vendorStyles.xml", "<vendor/>")
+    before = _parts(book)
+    _edit(book, lambda ws: setattr(ws["A1"], "number_format", "0.0000"))
+    assert _changed(before, _parts(book)) == {"number_format"}
+    with zipfile.ZipFile(book) as saved:
+        assert saved.read("xl/vendorStyles.xml") == b"<vendor/>"
+
+
 @pytest.mark.parametrize("value", [None, "0.0000"])
 def test_edit_adds_a_stylesheet_when_the_workbook_has_none(tmp_path: Path, value) -> None:
     path = tmp_path / "plain.xlsx"
